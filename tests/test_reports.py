@@ -12,6 +12,7 @@ from sidequest_bot.plugins.moderation import ModerationCog
 from sidequest_bot.plugins.reports import (
     MAKE_REPORT_CUSTOM_ID,
     PANEL_TITLE,
+    CloseReportModal,
     ReportActionButton,
     ReportsCog,
 )
@@ -202,6 +203,47 @@ class TestHandling:
 
         assert "Only Quest Masters and Quest Guides" in interaction.response.send_message.await_args.args[0]
         assert (await api.get_case(GUILD_ID, report.case_number)).moderator_id is None
+
+
+class TestThreadCloseButton:
+    async def test_the_reporter_closes_their_own_report_from_the_thread(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        (thread,) = guild.threads
+        first_post = thread.messages[0]
+        (button,) = first_post.view.children
+        alex = named(guild.members, "alex")
+        interaction = _interaction(guild, alex, cog, message=first_post)
+
+        await button.callback(interaction)
+
+        closed = await api.get_case(GUILD_ID, report.case_number)
+        assert (closed.status, closed.resolution, closed.moderator_id) == ("closed", "Closed by the reporter.", None)
+        assert f"{alex.mention} closed this report" in thread.messages[-1].content
+        assert thread.locked
+        assert first_post.view.children == []
+        assert first_post.embeds[0].title == f"Report #{report.case_number}"
+        assert list(_buttons(_alert(guild))) == ["Open thread"]
+        interaction.response.send_modal.assert_not_called()
+
+    async def test_an_officer_gets_the_closing_note_form_and_anyone_else_is_turned_away(
+        self, guild: Mock, api: SideQuestAPI
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        (thread,) = guild.threads
+        (button,) = thread.messages[0].view.children
+        officer = _interaction(guild, named(guild.members, "lyra"), cog, message=thread.messages[0])
+        stranger = _interaction(guild, named(guild.members, "wanderer"), cog, message=thread.messages[0])
+
+        await button.callback(officer)
+        await button.callback(stranger)
+
+        assert isinstance(officer.response.send_modal.await_args.args[0], CloseReportModal)
+        assert "Only the person who made this report" in stranger.response.send_message.await_args.args[0]
+        assert (await api.get_case(GUILD_ID, report.case_number)).status == "open"
 
 
 class TestPanel:

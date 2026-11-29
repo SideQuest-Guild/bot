@@ -58,6 +58,8 @@ REPORT_COOLDOWN_SECONDS: Final = 300.0
 DETAILS_MAX_LENGTH: Final = 800
 """Leaves room in the case's 1000-character reason for the reported message's link."""
 THREAD_ARCHIVE_MINUTES: Final = 10080
+REPORT_MESSAGE_SEARCH_LIMIT: Final = 200
+"""Recent messages searched for a report's alert in ``#moderator-only``, or its first post in its thread."""
 
 PANEL_TITLE: Final = "Report something to the officers"
 _PANEL_DESCRIPTION: Final = (
@@ -68,13 +70,15 @@ _PANEL_DESCRIPTION: Final = (
 )
 _THREAD_DESCRIPTION: Final = (
     "Only you and the officers (Quest Masters and Quest Guides) can see this thread. Add anything that helps, like "
-    "screenshots or links, and an officer will reply here."
+    "screenshots or links, and an officer will reply here. If it's sorted, press **Close report**."
 )
+REPORTER_CLOSED_NOTE: Final = "Closed by the reporter."
 ACTIONS_FIELD_NAME: Final = "Actions"
 
 MAKE_REPORT_CUSTOM_ID: Final = "report:make"
 _MAKE_REPORT_CUSTOM_ID_RE: Final = re.escape(MAKE_REPORT_CUSTOM_ID)
 _ACTION_CUSTOM_ID_RE: Final = r"report:(?P<action>claim|warn|timeout|kick|ban|close):(?P<number>\d+)"
+_THREAD_CLOSE_CUSTOM_ID_RE: Final = r"report:resolve:(?P<number>\d+):(?P<reporter>\d+)"
 
 _MEMBER_ACTIONS: Final = {
     "warn": CaseAction.WARN,
@@ -186,6 +190,14 @@ def build_thread_embed(case: ModCaseSchema) -> discord.Embed:
     embed.add_field(name="About", value=report_about_line(case), inline=False)
     embed.add_field(name="What you told us", value=truncate(case.reason or ""), inline=False)
     return embed
+
+
+def build_thread_view(case: ModCaseSchema) -> discord.ui.View:
+    """**Close report** for the reporter and the officers, or nothing once the report is closed."""
+    view = discord.ui.View(timeout=None)
+    if case.status != "closed" and case.reporter_id is not None:
+        view.add_item(ThreadCloseButton(case.case_number, case.reporter_id))
+    return view
 
 
 def build_alert_view(case: ModCaseSchema) -> discord.ui.View:
@@ -382,6 +394,44 @@ class ReportActionButton(discord.ui.DynamicItem[discord.ui.Button], template=_AC
             await interaction.response.send_modal(ReportActionModal(cog, self.number, _MEMBER_ACTIONS[self.action]))
 
 
+class ThreadCloseButton(discord.ui.DynamicItem[discord.ui.Button], template=_THREAD_CLOSE_CUSTOM_ID_RE):
+    """**Close report** in a report's thread: the reporter closes it at once, an officer gets the closing-note form."""
+
+    def __init__(self, number: int, reporter_id: int) -> None:
+        super().__init__(
+            discord.ui.Button(
+                style=discord.ButtonStyle.success,
+                label="Close report",
+                custom_id=f"report:resolve:{number}:{reporter_id}",
+            )
+        )
+        self.number = number
+        self.reporter_id = reporter_id
+
+    @classmethod
+    async def from_custom_id(
+        cls, _interaction: discord.Interaction[Any], _item: discord.ui.Item[Any], match: re.Match[str], /
+    ) -> Self:
+        """Rebuild from a dispatched component after a restart."""
+        return cls(int(match["number"]), int(match["reporter"]))
+
+    async def callback(self, interaction: discord.Interaction[SideQuestBot]) -> None:
+        """Officers get the closing-note form; the reporter closes it straight away; anyone else is turned away."""
+        clicker = interaction.user
+        cog = _reports_cog(interaction)
+        if cog is None or not isinstance(clicker, discord.Member):
+            return
+        if is_handler(clicker):
+            await interaction.response.send_modal(CloseReportModal(cog, self.number))
+        elif clicker.id == self.reporter_id:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            await cog.close_report(interaction, self.number, None, by_reporter=True)
+        else:
+            await interaction.response.send_message(
+                "Only the person who made this report or the officers can close it.", ephemeral=True
+            )
+
+
 # --- Context menu ------------------------------------------------------------------------------------------------
 
 
@@ -511,7 +561,11 @@ class ReportsCog(commands.Cog):
             for officer in report_handlers(channel.guild):
                 if officer.id != reporter.id:
                     await thread.add_user(officer)
-            await thread.send(embed=build_thread_embed(case), allowed_mentions=discord.AllowedMentions.none())
+            await thread.send(
+                embed=build_thread_embed(case),
+                view=build_thread_view(case),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
         except discord.HTTPException:
             logger.warning("Couldn't open the thread for report #%s", case.case_number, exc_info=True)
             return None
@@ -546,7 +600,7 @@ class ReportsCog(commands.Cog):
             )
             return None
         if case.status == "closed":
-            await self._refresh_alert(interaction.message, case)
+            await self._refresh_alert(guild, case, hint=interaction.message)
             await interaction.followup.send(_ALREADY_CLOSED, ephemeral=True)
             return None
         return case
@@ -565,7 +619,7 @@ class ReportsCog(commands.Cog):
         except APIError:
             await interaction.followup.send("Couldn't claim it right now. Try again in a minute.", ephemeral=True)
             return
-        await self._refresh_alert(interaction.message, case)
+        await self._refresh_alert(interaction.guild, case, hint=interaction.message)
         await self._post_in_thread(interaction.guild, case, f"{clicker.mention} is handling this report.")
         await interaction.followup.send(f"You're handling report #{number}.", ephemeral=True)
 
@@ -607,7 +661,7 @@ class ReportsCog(commands.Cog):
             except APIError:
                 logger.warning("Couldn't claim report #%s for %s", number, actor.id, exc_info=True)
         line = f"Case #{action_case.case_number}: {action.value} by {actor.mention}"
-        await self._refresh_alert(interaction.message, case, new_action=line)
+        await self._refresh_alert(guild, case, hint=interaction.message, new_action=line)
         await interaction.followup.send(f"Done: case #{action_case.case_number}.", ephemeral=True)
 
     async def _action_target(
@@ -661,30 +715,43 @@ class ReportsCog(commands.Cog):
             )
         return None
 
-    async def close_report(self, interaction: discord.Interaction[SideQuestBot], number: int, note: str | None) -> None:
-        """Close the report, post the note to the reporter, and lock its thread."""
+    async def close_report(
+        self,
+        interaction: discord.Interaction[SideQuestBot],
+        number: int,
+        note: str | None,
+        *,
+        by_reporter: bool = False,
+    ) -> None:
+        """Close the report, post the note in its thread, and lock it.
+
+        An officer closing becomes its handler if nobody had claimed it; the reporter closing leaves the handler as it
+        was and records :data:`REPORTER_CLOSED_NOTE` as the closing note.
+        """
         guild = interaction.guild
         clicker = interaction.user
         case = await self._open_case(interaction, number)
         if case is None or guild is None:
             return
+        if by_reporter:
+            changes = ModCaseUpdate(status="closed", resolution=REPORTER_CLOSED_NOTE)
+            closing = f"**{clicker.mention} closed this report.**"
+        else:
+            changes = ModCaseUpdate(status="closed", resolution=note, moderator_id=case.moderator_id or clicker.id)
+            closing = f"**This report is closed.** {note}" if note else "**This report is closed.**"
         try:
-            case = await self.bot.api.update_case(
-                guild.id,
-                number,
-                ModCaseUpdate(status="closed", resolution=note, moderator_id=case.moderator_id or clicker.id),
-            )
+            case = await self.bot.api.update_case(guild.id, number, changes)
         except APIError:
             await interaction.followup.send("Couldn't close it right now. Try again in a minute.", ephemeral=True)
             return
-        closing = f"**This report is closed.** {note}" if note else "**This report is closed.**"
         thread = await self._post_in_thread(guild, case, closing)
         if thread is not None:
+            await self._refresh_thread_panel(thread, case)
             try:
                 await thread.edit(archived=True, locked=True)
             except discord.HTTPException:
                 logger.warning("Couldn't lock the thread for report #%s", number, exc_info=True)
-        await self._refresh_alert(interaction.message, case)
+        await self._refresh_alert(guild, case, hint=interaction.message)
         await interaction.followup.send(f"Closed report #{number}.", ephemeral=True)
 
     async def _post_in_thread(self, guild: discord.Guild, case: ModCaseSchema, text: str) -> discord.Thread | None:
@@ -706,11 +773,58 @@ class ReportsCog(commands.Cog):
             return None
         return thread
 
-    @staticmethod
+    async def _refresh_thread_panel(self, thread: discord.Thread, case: ModCaseSchema) -> None:
+        """Redraw the thread's first post, so its **Close report** button goes once the report is closed."""
+        me = self.bot.user
+        if me is None:
+            return
+        title = f"Report #{case.case_number}"
+        try:
+            async for message in thread.history(limit=REPORT_MESSAGE_SEARCH_LIMIT, oldest_first=True):
+                if message.author.id == me.id and message.embeds and message.embeds[0].title == title:
+                    await message.edit(view=build_thread_view(case))
+                    return
+        except discord.HTTPException:
+            logger.warning("Couldn't update the thread post for report #%s", case.case_number, exc_info=True)
+
+    async def _find_alert(
+        self, guild: discord.Guild, number: int, hint: discord.Message | None
+    ) -> discord.Message | None:
+        """Report ``number``'s alert in ``#moderator-only``: ``hint`` if that's it, else from recent history."""
+        channel = find_text_channel(guild, ALERT_CHANNEL_NAME)
+        me = self.bot.user
+        if channel is None or me is None:
+            return None
+        title = f"Report #{number}"
+
+        def is_alert(message: discord.Message) -> bool:
+            return (
+                message.channel.id == channel.id
+                and message.author.id == me.id
+                and bool(message.embeds)
+                and message.embeds[0].title == title
+            )
+
+        if hint is not None and is_alert(hint):
+            return hint
+        try:
+            async for message in channel.history(limit=REPORT_MESSAGE_SEARCH_LIMIT):
+                if is_alert(message):
+                    return message
+        except discord.HTTPException:
+            logger.warning("Couldn't look for the alert for report #%s", number, exc_info=True)
+        return None
+
     async def _refresh_alert(
-        message: discord.Message | None, case: ModCaseSchema, *, new_action: str | None = None
+        self,
+        guild: discord.Guild,
+        case: ModCaseSchema,
+        *,
+        hint: discord.Message | None,
+        new_action: str | None = None,
     ) -> None:
         """Redraw the alert for ``case``, keeping the actions already listed on it."""
+        message = await self._find_alert(guild, case.case_number, hint)
         if message is None:
             return
         actions = alert_actions(message)
@@ -757,6 +871,6 @@ class ReportsCog(commands.Cog):
 
 async def setup(bot: SideQuestBot) -> None:
     """Register the cog, its persistent buttons, and the Report message context-menu command."""
-    bot.add_dynamic_items(MakeReportButton, ReportActionButton)
+    bot.add_dynamic_items(MakeReportButton, ReportActionButton, ThreadCloseButton)
     bot.tree.add_command(report_message)
     await bot.add_cog(ReportsCog(bot))

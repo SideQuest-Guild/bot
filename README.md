@@ -102,7 +102,7 @@ lives there.
 - **Report alerts.** Each report posts an alert in `#moderator-only` with **Claim**, **Close**, **Warn**,
   **Timeout**, **Kick** and **Ban** buttons, for Quest Masters and Quest Guides only. An action from a report is its
   own case, linked to the report, and listed on the alert. **Close** posts an optional closing note to the reporter,
-  then locks the thread.
+  then locks the thread. The reporter can close their own report with **Close report** in the thread.
 - **Moderator guide.** `#moderator-only` has a pinned post explaining moderation cases: how reports work, which
   commands and automod open a case, what the bot does when you act, how to review cases with `/cases`, `/case` and
   `/reason` or on the website, and why Discord's own menus skip the case book. The bot checks it every hour and edits

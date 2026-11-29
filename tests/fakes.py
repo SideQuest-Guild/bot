@@ -66,6 +66,7 @@ async def _channel_send(channel: MagicMock, content: str | None = None, **kwargs
     message = MagicMock(spec=discord.Message)
     message.id = next(_ids)
     message.author = _bot_author()
+    message.channel = channel
     message.content = content
     message.embeds = embeds
     message.view = kwargs.get("view")

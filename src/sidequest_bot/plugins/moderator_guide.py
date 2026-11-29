@@ -44,7 +44,8 @@ _REPORTS: Final = (
     "with buttons:\n"
     "**Claim**: you're handling it.\n"
     "**Warn**, **Timeout**, **Kick**, **Ban**: acts on the member it's about, as its own case linked to the report.\n"
-    "**Close**: your closing note goes to the reporter in the thread, which is then locked."
+    "**Close**: your closing note goes to the reporter in the thread, which is then locked. The reporter can close "
+    "it too, with **Close report** in the thread."
 )
 
 _COMMANDS: Final = (

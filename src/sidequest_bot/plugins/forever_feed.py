@@ -12,10 +12,11 @@ in that channel, oldest first. The channel itself is the record of what was post
 double-post and the API holds no feed state. A channel the bot has never posted in gets only the newest
 ``FIRST_RUN_ITEMS`` items rather than days of backlog.
 
-Blue posts also go, one class at a time, to the class halls (see ``class_halls``): Blizzard's hotfix posts list each
-class's changes as a nested list under a top-level ``* **<Class>**`` bullet, and each class's lists go to its hall
-as their own embed, whether or not the guild has a feed channel. A hall gets every item from the last ``MAX_AGE`` it
-doesn't have yet; its history is read once per run and remembered after that.
+Blue posts also go, one named section at a time, to the class halls and the dungeon/raid posts (see ``class_halls``
+and ``instance_posts``): Blizzard's hotfix posts list a class's or an instance's changes as a nested list under a
+top-level ``* **<Name>**`` bullet, and each name's lists go to its own thread as their own embed, whether or not the
+guild has a feed channel. A thread gets every item from the last ``MAX_AGE`` it doesn't have yet; its history is read
+once per run and remembered after that.
 """
 
 import html
@@ -38,12 +39,14 @@ from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluate
 from sidequest_bot.lib.class_guides import WOW_CLASSES
 from sidequest_bot.lib.embeds import DESCRIPTION_LIMIT as EMBED_DESCRIPTION_LIMIT
 from sidequest_bot.lib.embeds import Colors
+from sidequest_bot.lib.instances import resolve_instances
 from sidequest_bot.plugins.characters import class_color
 from sidequest_bot.plugins.class_halls import ClassHallsCog
+from sidequest_bot.plugins.instance_posts import INSTANCE_NAMES, InstancePostsCog
 from sidequest_common.schemas import GuildConfigUpdate
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +103,8 @@ class FeedItem:
     image_url: str | None = None
     class_changes: tuple[tuple[str, str], ...] = ()
     """``(class, embed-ready changes)`` for each class the post has a section for, in post order."""
+    instance_changes: tuple[tuple[str, str], ...] = ()
+    """``(instance, embed-ready changes)`` for each dungeon or raid the post has a section for, in post order."""
 
 
 class TrackerPost(BaseModel):
@@ -188,38 +193,46 @@ def first_image_url(cooked: str) -> str | None:
     return None
 
 
-def parse_class_changes(raw: str) -> dict[str, str]:
-    """Each class's changes in a hotfix post: the lists nested under every unindented ``* **<Class>**`` bullet.
+def parse_named_changes(raw: str, resolve: Callable[[str], tuple[str, ...]]) -> dict[str, str]:
+    """Each key's changes in a hotfix post, as the lists nested under every ``* **<Name>**`` bullet ``resolve`` matches.
 
-    A class can turn up in several sections (``**Classes**`` and ``**Items**``, say); its lists are joined in post
-    order, each under its section's bold name, children dedented one level. Loose mentions ("Shadow Priests can now
-    hold a torch") aren't sorted out: only the bullet structure Blizzard uses for class changes counts.
+    A key can turn up in several sections (``**Classes**`` and ``**Items**``, or ``**Dungeons**`` and ``**Items**``,
+    say); its lists are joined in post order, each under its section's bold name, children dedented one level. Loose
+    mentions ("Shadow Priests can now hold a torch") aren't sorted out: only the bullet structure Blizzard uses for
+    named changes counts.
     """
     changes: dict[str, dict[str, list[str]]] = {}
     section = ""
-    lines: list[str] | None = None
+    targets: list[list[str]] | None = None
     indent = 0
     for line in raw.splitlines():
         if not line.strip():
             continue
         depth = len(line) - len(line.lstrip())
         if depth:
-            if lines is not None:
+            if targets is not None:
                 indent = indent or depth
-                lines.append(line[min(indent, depth) :])
+                content = line[min(indent, depth) :]
+                for target in targets:
+                    target.append(content)
             continue
-        lines = None
+        targets = None
         if header := _SECTION_RE.match(line):
             section = (header[1] or header[2]).strip()
-        elif (bullet := _CLASS_BULLET_RE.match(line)) and (wow_class := bullet[1].strip()) in WOW_CLASSES:
-            lines = changes.setdefault(wow_class, {}).setdefault(section, [])
+        elif (bullet := _CLASS_BULLET_RE.match(line)) and (keys := resolve(bullet[1].strip())):
+            targets = [changes.setdefault(key, {}).setdefault(section, []) for key in keys]
             indent = 0
     rendered: dict[str, str] = {}
-    for wow_class, sections in changes.items():
+    for key, sections in changes.items():
         parts = ["\n".join([f"**{name}**", *body] if name else body) for name, body in sections.items() if body]
         if parts:
-            rendered[wow_class] = "\n\n".join(parts)
+            rendered[key] = "\n\n".join(parts)
     return rendered
+
+
+def parse_class_changes(raw: str) -> dict[str, str]:
+    """Each class's changes in a hotfix post: :func:`parse_named_changes` kept to Blizzard's class names."""
+    return parse_named_changes(raw, lambda name: (name,) if name in WOW_CLASSES else ())
 
 
 def blue_post_item(post: TrackerPost, detail: PostDetail) -> FeedItem:
@@ -235,6 +248,10 @@ def blue_post_item(post: TrackerPost, detail: PostDetail) -> FeedItem:
         class_changes=tuple(
             (wow_class, discourse_to_discord(changes, EMBED_DESCRIPTION_LIMIT))
             for wow_class, changes in parse_class_changes(detail.raw).items()
+        ),
+        instance_changes=tuple(
+            (instance, discourse_to_discord(changes, EMBED_DESCRIPTION_LIMIT))
+            for instance, changes in parse_named_changes(detail.raw, resolve_instances).items()
         ),
     )
 
@@ -318,6 +335,20 @@ def build_class_change_embed(item: FeedItem, wow_class: str, changes: str) -> di
     return embed
 
 
+def build_instance_change_embed(item: FeedItem, instance: str, changes: str) -> discord.Embed:
+    """One post's changes for one instance, in the site's gold; the title links to the full post."""
+    embed = discord.Embed(
+        title=clip(item.title, TITLE_LIMIT),
+        url=item.url,
+        description=changes,
+        colour=Colors.SITE_GOLD,
+        timestamp=item.published_at,
+    )
+    embed.set_author(name=f"{instance} changes")
+    embed.set_footer(text=item.byline)
+    return embed
+
+
 class ForeverFeedCog(commands.Cog):
     """Periodic WoW: Forever news poll, posting new items to each guild's ``forever_feed_channel_id``."""
 
@@ -334,8 +365,8 @@ class ForeverFeedCog(commands.Cog):
         self._category_is_forever: dict[int, bool] = {}
         self._blue_items: dict[int, FeedItem] = {}
         """Rendered blue posts by post id, so each body is fetched once; pruned to what the tracker still lists."""
-        self._hall_posted: dict[int, set[str]] = {}
-        """Links already in each hall thread, by thread id: read from its history once, then kept here."""
+        self._thread_posted: dict[int, set[str]] = {}
+        """Links already in each hall or instance-post thread, by thread id: read from history once, kept here."""
         self._check_loop.start()
 
     async def cog_unload(self) -> None:
@@ -366,12 +397,18 @@ class ForeverFeedCog(commands.Cog):
     async def _check_loop(self) -> None:
         channels = await self._feed_channels()
         halls = self.bot.get_cog("ClassHallsCog")
+        posts = self.bot.get_cog("InstancePostsCog")
         hall_guilds = (
             [guild for guild in self.bot.guilds if halls.has_halls(guild.id)]
             if isinstance(halls, ClassHallsCog)
             else []
         )
-        if not channels and not hall_guilds:
+        post_guilds = (
+            [guild for guild in self.bot.guilds if posts.has_posts(guild.id)]
+            if isinstance(posts, InstancePostsCog)
+            else []
+        )
+        if not channels and not hall_guilds and not post_guilds:
             return
         blue_items = await self._fetch_blue_items()
         items = [*blue_items, *await self._fetch_wowhead_items()] if channels else blue_items
@@ -384,6 +421,9 @@ class ForeverFeedCog(commands.Cog):
         if isinstance(halls, ClassHallsCog):
             for guild in hall_guilds:
                 await self._post_class_changes(halls, guild, blue_items)
+        if isinstance(posts, InstancePostsCog):
+            for guild in post_guilds:
+                await self._post_instance_changes(posts, guild, blue_items)
 
     @_check_loop.before_loop
     async def _before_check_loop(self) -> None:
@@ -468,38 +508,78 @@ class ForeverFeedCog(commands.Cog):
         for item in select_unposted(items, posted_urls, has_history=has_history, now=datetime.now(UTC)):
             await channel.send(embed=build_item_embed(item))
 
-    async def _post_class_changes(self, halls: ClassHallsCog, guild: discord.Guild, items: Sequence[FeedItem]) -> None:
-        """Each item's class sections into that class's hall in ``guild``, oldest first, skipping what's there."""
+    async def _post_named_changes(
+        self,
+        guild: discord.Guild,
+        items: Sequence[FeedItem],
+        names: Iterable[str],
+        *,
+        find_thread: Callable[[discord.Guild, str], Awaitable[discord.Thread | None]],
+        reopen: Callable[[discord.Thread], Awaitable[bool]],
+        changes_of: Callable[[FeedItem], tuple[tuple[str, str], ...]],
+        build_embed: Callable[[FeedItem, str, str], discord.Embed],
+    ) -> None:
+        """Each item's ``name`` sections into ``name``'s own thread in ``guild``, oldest first, skipping posted ones.
+
+        Shared by class halls and instance posts: both look up a per-name thread, dedupe against its own history,
+        and post one embed per unposted item.
+        """
         now = datetime.now(UTC)
-        for wow_class in WOW_CLASSES:
-            changes = {item.url: text for item in items for name, text in item.class_changes if name == wow_class}
-            if not changes or (hall := await halls.find_hall(guild, wow_class)) is None:
+        for name in names:
+            changes = {item.url: text for item in items for key, text in changes_of(item) if key == name}
+            if not changes or (thread := await find_thread(guild, name)) is None:
                 continue
             try:
-                posted = await self._hall_posted_urls(hall)
+                posted = await self._posted_urls(thread)
                 fresh = select_unposted((i for i in items if i.url in changes), posted, has_history=True, now=now)
-                if not fresh or not await halls.reopen(hall):
+                if not fresh or not await reopen(thread):
                     continue
                 for item in fresh:
-                    await hall.send(embed=build_class_change_embed(item, wow_class, changes[item.url]))
+                    await thread.send(embed=build_embed(item, name, changes[item.url]))
                     posted.add(item.url)
             except discord.HTTPException:
                 # Must not escape the loop either; whatever didn't post is retried next tick.
-                logger.warning("Class changes post failed in hall %s", hall.id, exc_info=True)
+                logger.warning("Named changes post failed in thread %s", thread.id, exc_info=True)
 
-    async def _hall_posted_urls(self, hall: discord.Thread) -> set[str]:
-        """Links the bot has posted in ``hall``: its recent history the first time, the remembered set after."""
-        posted = self._hall_posted.get(hall.id)
+    async def _post_class_changes(self, halls: ClassHallsCog, guild: discord.Guild, items: Sequence[FeedItem]) -> None:
+        """Each item's class sections into that class's hall in ``guild``, oldest first, skipping what's there."""
+        await self._post_named_changes(
+            guild,
+            items,
+            WOW_CLASSES,
+            find_thread=halls.find_hall,
+            reopen=halls.reopen,
+            changes_of=lambda item: item.class_changes,
+            build_embed=build_class_change_embed,
+        )
+
+    async def _post_instance_changes(
+        self, posts: InstancePostsCog, guild: discord.Guild, items: Sequence[FeedItem]
+    ) -> None:
+        """Each item's instance sections into that instance's post in ``guild``, oldest first, skipping posted ones."""
+        await self._post_named_changes(
+            guild,
+            items,
+            INSTANCE_NAMES,
+            find_thread=posts.find_post,
+            reopen=posts.reopen,
+            changes_of=lambda item: item.instance_changes,
+            build_embed=build_instance_change_embed,
+        )
+
+    async def _posted_urls(self, thread: discord.Thread) -> set[str]:
+        """Links the bot has posted in ``thread``: its recent history the first time, the remembered set after."""
+        posted = self._thread_posted.get(thread.id)
         if posted is None:
             bot_id = self.bot.user.id if self.bot.user else None
             posted = {
                 embed.url
-                async for message in hall.history(limit=HISTORY_LIMIT)
+                async for message in thread.history(limit=HISTORY_LIMIT)
                 if message.author.id == bot_id
                 for embed in message.embeds
                 if embed.url
             }
-            self._hall_posted[hall.id] = posted
+            self._thread_posted[thread.id] = posted
         return posted
 
 

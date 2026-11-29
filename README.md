@@ -83,6 +83,11 @@ lives there.
   When Blizzard posts WoW: Forever hotfixes, each class's changes go to that class's hall as their own post, even if
   no feed channel is set. The bot also keeps a **Choose your class** post pinned at the top of `#class-halls`
   (unpinning any other post, since a forum pins only one), and the class role menu lives in it.
+- **Dungeons and raids.** Every dungeon and raid has a post in `#dungeons-and-raids`, titled exactly like it and
+  created right below `#class-halls` the first time the bot has one to make. A post with a guild guide on
+  [sidequest-guild.com](https://sidequest-guild.com/dungeons/) links it at the top. When Blizzard posts WoW: Forever
+  hotfixes, each instance's changes go to its own post the same way class changes go to a class hall, even if no
+  feed channel is set.
 - **Addons.** `#addons`, right below `#rules`, lists the community addons the guild recommends for WoW: Forever,
   grouped by who they're for (required for raids, suggested for raids, everyone, leveling, PvP), with a link to the
   full catalog on the website. The bot creates the channel the first time it has addons to show, keeps it read-only

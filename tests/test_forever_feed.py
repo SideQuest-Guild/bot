@@ -6,6 +6,8 @@ import discord
 import httpx
 import respx
 
+from sidequest_bot.lib.embeds import Colors
+from sidequest_bot.lib.instances import resolve_instances
 from sidequest_bot.plugins.class_halls import ClassHallsCog
 from sidequest_bot.plugins.forever_feed import (
     FIRST_RUN_ITEMS,
@@ -19,9 +21,11 @@ from sidequest_bot.plugins.forever_feed import (
     first_image_url,
     is_forever_post,
     parse_class_changes,
+    parse_named_changes,
     parse_wowhead_rss,
     select_unposted,
 )
+from sidequest_bot.plugins.instance_posts import InstancePostsCog
 
 NOW = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
 BOT_ID = 1
@@ -179,7 +183,7 @@ def _cog(http: httpx.AsyncClient | None = None) -> ForeverFeedCog:
     cog._http = http or httpx.AsyncClient()
     cog._category_is_forever = {}
     cog._blue_items = {}
-    cog._hall_posted = {}
+    cog._thread_posted = {}
     return cog
 
 
@@ -299,6 +303,43 @@ class TestParseClassChanges:
         assert parse_class_changes("**Quests**\n\n* **Shen'dralas**\n  * Pylons are shared.\n") == {}
 
 
+INSTANCE_HOTFIX_RAW = """**November 20, 2026**
+
+**Classes**
+
+* **Mage**
+  * Frost Nova's radius increased.
+
+**Dungeons**
+
+* **Dire Maul: East**
+  * Zevrim Thornhoof's health increased.
+* **The Shaper\u2019s Terrace**
+  * Boss timers extended.
+
+**Items**
+
+* **Dire Maul: East**
+  * Prince Tortheldrin now drops an extra token.
+"""
+
+
+class TestParseNamedChanges:
+    def test_classes_and_instances_share_one_walker(self) -> None:
+        assert parse_class_changes(INSTANCE_HOTFIX_RAW) == {
+            "Mage": "**Classes**\n* Frost Nova's radius increased.",
+        }
+        assert parse_named_changes(INSTANCE_HOTFIX_RAW, resolve_instances) == {
+            "Dire Maul: East": (
+                "**Dungeons**\n"
+                "* Zevrim Thornhoof's health increased.\n\n"
+                "**Items**\n"
+                "* Prince Tortheldrin now drops an extra token."
+            ),
+            "Shaper's Terrace": "**Dungeons**\n* Boss timers extended.",
+        }
+
+
 def _class_item(url: str, changes: dict[str, str]) -> FeedItem:
     return FeedItem(
         "blizzard",
@@ -398,3 +439,62 @@ class TestPostClassChanges:
         await cog._check_loop.coro(cog)
 
         assert shaman.send.await_args.kwargs["embed"].url == f"{FORUMS_URL}/p/20"
+
+
+def _instance_item(url: str, changes: dict[str, str]) -> FeedItem:
+    return FeedItem(
+        "blizzard",
+        url,
+        "WoW: Forever Hotfixes",
+        datetime.now(UTC) - timedelta(hours=1),
+        "",
+        "Blue post by Kaivax",
+        instance_changes=tuple(changes.items()),
+    )
+
+
+def _posts(posts: dict[str, MagicMock]) -> MagicMock:
+    cog = MagicMock(spec=InstancePostsCog)
+    cog.find_post = AsyncMock(side_effect=lambda guild, name: posts.get(name))
+    cog.reopen = AsyncMock(return_value=True)
+    cog.has_posts.return_value = bool(posts)
+    return cog
+
+
+class TestPostInstanceChanges:
+    async def test_each_instance_post_gets_only_its_own_new_changes(self) -> None:
+        posted = _instance_item("https://f/p/1", {"Uldaman": "* Old fix."})
+        fresh = _instance_item("https://f/p/2", {"Uldaman": "* New fix.", "Sunken Temple": "* Temple fix."})
+        uldaman = _thread(600, [_message(BOT_ID, ["https://f/p/1"])])
+        sunken = _thread(601, [])
+        onyxia = _thread(602, [])
+        cog = _cog()
+
+        await cog._post_instance_changes(
+            _posts({"Uldaman": uldaman, "Sunken Temple": sunken, "Onyxia's Lair": onyxia}),
+            MagicMock(),
+            [posted, fresh],
+        )
+
+        uldaman_embed = uldaman.send.await_args.kwargs["embed"]
+        assert uldaman.send.await_count == 1
+        assert (uldaman_embed.url, uldaman_embed.description, uldaman_embed.author.name, uldaman_embed.colour) == (
+            "https://f/p/2",
+            "* New fix.",
+            "Uldaman changes",
+            Colors.SITE_GOLD,
+        )
+        assert sunken.send.await_args.kwargs["embed"].description == "* Temple fix."
+        onyxia.send.assert_not_awaited()
+
+    async def test_post_history_is_read_once_and_nothing_posts_twice(self) -> None:
+        item = _instance_item("https://f/p/3", {"Onyxia's Lair": "* Deep breath fix."})
+        onyxia = _thread(603, [])
+        posts = _posts({"Onyxia's Lair": onyxia})
+        cog = _cog()
+
+        await cog._post_instance_changes(posts, MagicMock(), [item])
+        await cog._post_instance_changes(posts, MagicMock(), [item])
+
+        assert onyxia.send.await_count == 1
+        assert len(onyxia.reads) == 1

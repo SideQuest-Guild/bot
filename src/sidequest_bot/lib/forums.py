@@ -7,6 +7,9 @@ import discord
 CLASS_HALLS_FORUM: Final = "class-halls"
 """The forum holding each class's hall, the class picker post and the gear sims post."""
 
+INSTANCES_FORUM: Final = "dungeons-and-raids"
+"""The forum holding one post per WoW: Forever dungeon and raid."""
+
 
 async def find_post(forum: discord.ForumChannel, name: str) -> discord.Thread | None:
     """The post called ``name`` in ``forum``: an active one first, else an archived one, else ``None``."""

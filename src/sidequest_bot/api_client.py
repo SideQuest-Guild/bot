@@ -764,7 +764,7 @@ class SideQuestAPI:
         return _parse(ModCaseSchema.model_validate, data)
 
     async def update_case(self, guild_id: int, case_number: int, changes: ModCaseUpdate) -> ModCaseSchema:
-        """Edit a case (currently just its reason)."""
+        """Edit a case: its reason or handler, or a report's status, closing note or thread. Only set fields go."""
         data = await self._request(
             "PATCH", f"{self._guild(guild_id)}/cases/{case_number}", body=changes, exclude_unset=True
         )

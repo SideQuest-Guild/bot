@@ -48,11 +48,17 @@ async def _edit_message(message: MagicMock, **edit_kwargs: Any) -> None:
         message.embeds = edit_kwargs["embeds"] or []
     elif "embed" in edit_kwargs:
         message.embeds = [edit_kwargs["embed"]] if edit_kwargs["embed"] else []
+    if "view" in edit_kwargs:
+        message.view = edit_kwargs["view"]
 
 
 async def _delete_message(channel: MagicMock, message: MagicMock) -> None:
     if message in channel.messages:
         channel.messages.remove(message)
+
+
+async def _pin_message(message: MagicMock, **_kwargs: Any) -> None:
+    message.pinned = True
 
 
 async def _channel_send(channel: MagicMock, content: str | None = None, **kwargs: Any) -> MagicMock:
@@ -62,9 +68,12 @@ async def _channel_send(channel: MagicMock, content: str | None = None, **kwargs
     message.author = _bot_author()
     message.content = content
     message.embeds = embeds
+    message.view = kwargs.get("view")
     message.jump_url = f"https://discord.com/channels/1/{channel.id}/{message.id}"
     message.edit = AsyncMock(side_effect=functools.partial(_edit_message, message))
     message.delete = AsyncMock(side_effect=functools.partial(_delete_message, channel, message))
+    message.pinned = False
+    message.pin = AsyncMock(side_effect=functools.partial(_pin_message, message))
     channel.messages.append(message)
     return message
 
@@ -77,6 +86,12 @@ async def _channel_history(
         items = items[:limit]
     for message in items:
         yield message
+
+
+async def _channel_pins(channel: MagicMock, **_kwargs: Any) -> AsyncIterator[MagicMock]:
+    for message in reversed(channel.messages):
+        if message.pinned:
+            yield message
 
 
 async def _move_channel(channel: MagicMock, *, after: MagicMock | None = None, **_kwargs: Any) -> None:
@@ -94,6 +109,37 @@ async def _channel_set_permissions(
 ) -> None:
     channel.overwrites[target] = overwrite
     channel.permissions_synced = False
+
+
+async def _thread_add_user(thread: MagicMock, user: Any) -> None:
+    thread.member_ids.append(user.id)
+
+
+async def _thread_edit(thread: MagicMock, **kwargs: Any) -> None:
+    for key in ("archived", "locked"):
+        if key in kwargs:
+            setattr(thread, key, kwargs[key])
+
+
+async def _create_thread(channel: MagicMock, *, name: str, **kwargs: Any) -> MagicMock:
+    """A thread under ``channel``, listed in ``guild.threads``; ``member_ids`` records who was added."""
+    thread = MagicMock(spec=discord.Thread)
+    thread.id = next(_ids)
+    thread.name = name
+    thread.mention = f"<#{thread.id}>"
+    thread.messages: list[MagicMock] = []
+    thread.send = AsyncMock(side_effect=functools.partial(_channel_send, thread))
+    thread.history = lambda **kwargs: _channel_history(thread, **kwargs)
+    thread.guild = channel.guild
+    thread.parent = channel
+    thread.created_with = kwargs
+    thread.archived = False
+    thread.locked = False
+    thread.member_ids: list[int] = []
+    thread.add_user = AsyncMock(side_effect=functools.partial(_thread_add_user, thread))
+    thread.edit = AsyncMock(side_effect=functools.partial(_thread_edit, thread))
+    channel.guild.threads.append(thread)
+    return thread
 
 
 def make_channel(
@@ -124,7 +170,10 @@ def make_channel(
     channel.set_permissions = AsyncMock(side_effect=functools.partial(_channel_set_permissions, channel))
     channel.send = AsyncMock(side_effect=functools.partial(_channel_send, channel))
     channel.history = lambda **kwargs: _channel_history(channel, **kwargs)
+    channel.pins = lambda **kwargs: _channel_pins(channel, **kwargs)
     channel.move = AsyncMock(side_effect=functools.partial(_move_channel, channel))
+    if spec is discord.TextChannel:
+        channel.create_thread = AsyncMock(side_effect=functools.partial(_create_thread, channel))
     return channel
 
 
@@ -164,6 +213,8 @@ def make_guild(roles: list[MagicMock], channels: list[MagicMock], members: list[
     guild.get_role.side_effect = lambda role_id: next((r for r in guild.roles if r.id == role_id), None)
     guild.get_channel.side_effect = lambda cid: next((c for c in guild.channels if c.id == cid), None)
     guild.get_member.side_effect = lambda mid: next((m for m in guild.members if m.id == mid), None)
+    guild.threads = []
+    guild.get_thread.side_effect = lambda tid: next((t for t in guild.threads if t.id == tid), None)
 
     def by_category() -> list[tuple[MagicMock | None, list[MagicMock]]]:
         categories = [c for c in guild.channels if isinstance(c, discord.CategoryChannel)]

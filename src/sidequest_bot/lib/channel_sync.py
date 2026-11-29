@@ -1,17 +1,23 @@
-"""Shared logic for read-only channels the bot keeps mirrored to backend data (``#addons``, ``#roles``, ...).
+"""Shared logic for channels the bot keeps in step with backend data (``#addons``, ``#roles``, ...).
 
-Each such channel is created once, below a fixed anchor channel with the anchor's own visibility, then holds one
-message per rendered section: plain ``content`` for an intro, or a single embed per section. :func:`sync_messages`
-edits, posts or deletes the channel's own messages so they match the wanted list, touching nothing else and never
-reposting unchanged content.
+Each read-only mirror channel is created once, below a fixed anchor channel with the anchor's own visibility, then
+holds one message per rendered section: plain ``content`` for an intro, or a single embed per section.
+:func:`sync_messages` edits, posts or deletes the channel's own messages so they match the wanted list, touching
+nothing else and never reposting unchanged content.
+
+:func:`sync_pinned_post` keeps one pinned embed (a guide, a panel) in a channel others also post in, found again by
+its title.
 """
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 import discord
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+logger = logging.getLogger(__name__)
 
 
 def find_text_channel(guild: discord.Guild, name: str) -> discord.TextChannel | None:
@@ -86,3 +92,57 @@ async def sync_messages(
             await channel.send(**send_kwargs)
     for surplus in existing[len(posts) :]:
         await surplus.delete()
+
+
+def _embed_text(embed: discord.Embed) -> tuple[str | None, str | None, list[tuple[str | None, str | None]]]:
+    """What a plugin sets on a pinned post's embed, compared piece by piece: Discord may add keys of its own."""
+    return embed.title, embed.description, [(field.name, field.value) for field in embed.fields]
+
+
+def _is_post(message: discord.Message, bot_user_id: int, title: str | None) -> bool:
+    return message.author.id == bot_user_id and bool(message.embeds) and message.embeds[0].title == title
+
+
+async def find_pinned_post(
+    channel: discord.TextChannel, bot_user_id: int, title: str | None, *, history_limit: int = 100
+) -> discord.Message | None:
+    """The bot's post whose embed is titled ``title``: among the pins, or else in recent history."""
+    async for message in channel.pins():
+        if _is_post(message, bot_user_id, title):
+            return message
+    async for message in channel.history(limit=history_limit):
+        if _is_post(message, bot_user_id, title):
+            return message
+    return None
+
+
+async def sync_pinned_post(
+    channel: discord.TextChannel,
+    bot_user_id: int,
+    embed: discord.Embed,
+    *,
+    view: discord.ui.View | None = None,
+    pin_reason: str,
+    history_limit: int = 100,
+) -> None:
+    """Edit the bot's post titled like ``embed`` if its text changed, or post and pin it if it's missing.
+
+    Only the embed's text is compared, so ``view`` should be fixed for a given embed. A failed pin is left for the
+    next call to find in history rather than raised; any other Discord error is.
+    """
+    existing = await find_pinned_post(channel, bot_user_id, embed.title, history_limit=history_limit)
+    if existing is not None:
+        if _embed_text(existing.embeds[0]) != _embed_text(embed):
+            kwargs: dict[str, Any] = {"embed": embed, "allowed_mentions": discord.AllowedMentions.none()}
+            if view is not None:
+                kwargs["view"] = view
+            await existing.edit(**kwargs)
+        return
+    send_kwargs: dict[str, Any] = {"embed": embed, "allowed_mentions": discord.AllowedMentions.none()}
+    if view is not None:
+        send_kwargs["view"] = view
+    message = await channel.send(**send_kwargs)
+    try:
+        await message.pin(reason=pin_reason)
+    except discord.HTTPException:
+        logger.warning("Couldn't pin %r in channel %s", embed.title, channel.id, exc_info=True)

@@ -10,7 +10,7 @@ import contextlib
 import logging
 import re
 from datetime import timedelta
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import discord
 from discord import app_commands
@@ -19,6 +19,9 @@ from discord.ext import commands
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, make_embed, truncate, user_line
 from sidequest_common.schemas import CaseAction, ModCaseCreate, ModCaseSchema, ModCaseUpdate
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -156,17 +159,57 @@ def build_case_embed(case: ModCaseSchema, *, target_line: str, moderator_line: s
     if case.duration_seconds:
         embed.add_field(name="Duration", value=format_duration(case.duration_seconds), inline=False)
     embed.add_field(name="Reason", value=truncate(case.reason or "No reason provided."), inline=False)
+    if case.report_number is not None:
+        embed.add_field(name="From report", value=f"#{case.report_number}", inline=False)
     return embed
+
+
+def report_about_line(case: ModCaseSchema) -> str:
+    """Who a report is about: a mention, or that the reporter named no one."""
+    return f"<@{case.user_id}>" if case.user_id is not None else "No one named"
+
+
+def report_status_line(case: ModCaseSchema) -> str:
+    """``Open, unclaimed``, ``Open, handled by @x`` or ``Closed by @x``."""
+    handler = f"<@{case.moderator_id}>" if case.moderator_id is not None else None
+    if case.status == "closed":
+        return f"Closed by {handler}" if handler else "Closed"
+    return f"Open, handled by {handler}" if handler else "Open, unclaimed"
+
+
+def build_report_embed(case: ModCaseSchema, *, actions: Sequence[str] = ()) -> discord.Embed:
+    """``Report #N``: reporter, who it's about, what they wrote, status, closing note, thread, and actions taken."""
+    embed = make_embed(
+        title=f"Report #{case.case_number}",
+        color=Colors.GREEN if case.status == "closed" else Colors.ORANGE,
+        timestamp=False,
+    )
+    embed.add_field(name="Reporter", value=f"<@{case.reporter_id}>", inline=True)
+    embed.add_field(name="About", value=report_about_line(case), inline=True)
+    embed.add_field(name="Status", value=report_status_line(case), inline=True)
+    embed.add_field(name="Details", value=truncate(case.reason or "Nothing written."), inline=False)
+    if case.resolution:
+        embed.add_field(name="Closing note", value=truncate(case.resolution), inline=False)
+    if case.thread_id is not None:
+        embed.add_field(name="Thread", value=f"<#{case.thread_id}>", inline=False)
+    if actions:
+        embed.add_field(name="Actions", value=truncate("\n".join(actions)), inline=False)
+    return embed
+
+
+def _case_list_line(case: ModCaseSchema) -> str:
+    reason = truncate(case.reason or "No reason", 200)
+    if case.action is CaseAction.REPORT:
+        status = case.status or "open"
+        return f"**#{case.case_number}** report ({status}) about {report_about_line(case)} — {reason}"
+    from_report = f" (report #{case.report_number})" if case.report_number is not None else ""
+    return f"**#{case.case_number}** {case.action.value} <@{case.user_id}>{from_report} — {reason}"
 
 
 def build_case_list_embed(cases: list[ModCaseSchema], *, member_line: str | None) -> discord.Embed:
     """Compact list of recent cases, newest first."""
     title = f"Cases for {member_line}" if member_line else "Recent cases"
-    lines = [
-        f"**#{case.case_number}** {case.action.value} <@{case.user_id}> — {truncate(case.reason or 'No reason', 200)}"
-        for case in cases
-    ]
-    return make_embed(title=title, description="\n".join(lines), color=Colors.PURPLE)
+    return make_embed(title=title, description="\n".join(_case_list_line(case) for case in cases), color=Colors.PURPLE)
 
 
 # --- Cog ----------------------------------------------------------------------------------------------------------
@@ -192,15 +235,7 @@ class ModerationCog(commands.Cog):
             await interaction.response.send_message(violation, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        await self._dm_target(member, guild_name=guild.name, action=CaseAction.WARN, reason=reason)
-        case = await self._record_case(
-            guild,
-            action=CaseAction.WARN,
-            target_id=member.id,
-            target_line=user_line(member),
-            moderator=actor,
-            reason=reason,
-        )
+        case = await self.take_action(guild, actor=actor, action=CaseAction.WARN, target=member, reason=reason)
         await interaction.followup.send(f"Warned {member.mention} (case #{case.case_number}).", ephemeral=True)
 
     @app_commands.command(name="timeout", description="Time out a member.")
@@ -226,16 +261,8 @@ class ModerationCog(commands.Cog):
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        await self._dm_target(member, guild_name=guild.name, action=CaseAction.TIMEOUT, reason=reason, duration=parsed)
-        await member.timeout(parsed, reason=reason)
-        case = await self._record_case(
-            guild,
-            action=CaseAction.TIMEOUT,
-            target_id=member.id,
-            target_line=user_line(member),
-            moderator=actor,
-            reason=reason,
-            duration_seconds=int(parsed.total_seconds()),
+        case = await self.take_action(
+            guild, actor=actor, action=CaseAction.TIMEOUT, target=member, reason=reason, duration=parsed
         )
         duration_text = format_duration(int(parsed.total_seconds()))
         await interaction.followup.send(
@@ -258,16 +285,7 @@ class ModerationCog(commands.Cog):
             await interaction.response.send_message(violation, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        await self._dm_target(member, guild_name=guild.name, action=CaseAction.UNTIMEOUT, reason=reason)
-        await member.timeout(None, reason=reason)
-        case = await self._record_case(
-            guild,
-            action=CaseAction.UNTIMEOUT,
-            target_id=member.id,
-            target_line=user_line(member),
-            moderator=actor,
-            reason=reason,
-        )
+        case = await self.take_action(guild, actor=actor, action=CaseAction.UNTIMEOUT, target=member, reason=reason)
         await interaction.followup.send(
             f"Removed {member.mention}'s timeout (case #{case.case_number}).", ephemeral=True
         )
@@ -288,16 +306,7 @@ class ModerationCog(commands.Cog):
             await interaction.response.send_message(violation, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        await self._dm_target(member, guild_name=guild.name, action=CaseAction.KICK, reason=reason)
-        await member.kick(reason=reason)
-        case = await self._record_case(
-            guild,
-            action=CaseAction.KICK,
-            target_id=member.id,
-            target_line=user_line(member),
-            moderator=actor,
-            reason=reason,
-        )
+        case = await self.take_action(guild, actor=actor, action=CaseAction.KICK, target=member, reason=reason)
         await interaction.followup.send(f"Kicked {member.mention} (case #{case.case_number}).", ephemeral=True)
 
     @app_commands.command(name="ban", description="Ban a user (works even if they aren't currently a member).")
@@ -325,17 +334,13 @@ class ModerationCog(commands.Cog):
             await interaction.response.send_message(violation, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        await self._dm_target(user, guild_name=guild.name, action=CaseAction.BAN, reason=reason)
-        await guild.ban(
-            cast("discord.abc.Snowflake", user), reason=reason, delete_message_seconds=delete_message_days * 86400
-        )
-        case = await self._record_case(
+        case = await self.take_action(
             guild,
+            actor=actor,
             action=CaseAction.BAN,
-            target_id=user.id,
-            target_line=user_line(user),
-            moderator=actor,
+            target=user,
             reason=reason,
+            delete_message_days=delete_message_days,
         )
         await interaction.followup.send(f"Banned {user.mention} (case #{case.case_number}).", ephemeral=True)
 
@@ -394,7 +399,12 @@ class ModerationCog(commands.Cog):
         guild = interaction.guild
         assert guild is not None  # noqa: S101
         found = await self.bot.api.get_case(guild.id, number)
-        embed = build_case_embed(found, target_line=f"<@{found.user_id}>", moderator_line=f"<@{found.moderator_id}>")
+        if found.action is CaseAction.REPORT:
+            embed = build_report_embed(found)
+        else:
+            embed = build_case_embed(
+                found, target_line=f"<@{found.user_id}>", moderator_line=f"<@{found.moderator_id}>"
+            )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="reason", description="Edit the reason on an existing case.")
@@ -407,6 +417,43 @@ class ModerationCog(commands.Cog):
         assert guild is not None  # noqa: S101
         updated = await self.bot.api.update_case(guild.id, number, ModCaseUpdate(reason=text))
         await interaction.response.send_message(f"Updated reason on case #{updated.case_number}.", ephemeral=True)
+
+    async def take_action(
+        self,
+        guild: discord.Guild,
+        *,
+        actor: discord.Member,
+        action: CaseAction,
+        target: discord.Member | discord.User,
+        reason: str | None,
+        duration: timedelta | None = None,
+        delete_message_days: int = 0,
+        report_number: int | None = None,
+    ) -> ModCaseSchema:
+        """DM ``target``, apply ``action`` (warn through ban), record the case and log it.
+
+        The caller has already passed :func:`resolve_violation`. ``target`` must be a guild member for anything but a
+        ban. ``report_number`` links the case to the report it was taken from.
+        """
+        await self._dm_target(target, guild_name=guild.name, action=action, reason=reason, duration=duration)
+        if action is CaseAction.TIMEOUT:
+            await cast("discord.Member", target).timeout(duration, reason=reason)
+        elif action is CaseAction.UNTIMEOUT:
+            await cast("discord.Member", target).timeout(None, reason=reason)
+        elif action is CaseAction.KICK:
+            await cast("discord.Member", target).kick(reason=reason)
+        elif action is CaseAction.BAN:
+            await guild.ban(target, reason=reason, delete_message_seconds=delete_message_days * 86400)
+        return await self._record_case(
+            guild,
+            action=action,
+            target_id=target.id,
+            target_line=user_line(target),
+            moderator=actor,
+            reason=reason,
+            duration_seconds=int(duration.total_seconds()) if duration is not None else None,
+            report_number=report_number,
+        )
 
     @staticmethod
     async def _dm_target(
@@ -435,6 +482,7 @@ class ModerationCog(commands.Cog):
         moderator: discord.Member | discord.User,
         reason: str | None,
         duration_seconds: int | None = None,
+        report_number: int | None = None,
     ) -> ModCaseSchema:
         """Create the case via the API and post the log embed."""
         case = await self.bot.api.create_case(
@@ -445,6 +493,7 @@ class ModerationCog(commands.Cog):
                 moderator_id=moderator.id,
                 reason=reason,
                 duration_seconds=duration_seconds,
+                report_number=report_number,
             ),
         )
         embed = build_case_embed(case, target_line=target_line, moderator_line=user_line(moderator))

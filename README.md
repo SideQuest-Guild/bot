@@ -93,6 +93,20 @@ lives there.
   every Hall of Heroes badge. The bot creates the channel the first time (needs Manage Channels, like `#addons`),
   keeps it read-only, and edits its own posts every ten minutes to stay in step with the guild config and badge
   list without ever reposting unchanged content.
+- **Reports.** Anyone can report something privately to the officers: the **Make a report** button pinned in
+  `#reports`, `/report [member]`, or right-click a message, then Apps, **Report message**. The form asks who it's
+  about (optional) and what happened. Each report becomes a numbered case and gets a private thread in `#reports`
+  that only the reporter and the Quest Masters and Quest Guides can see. One report per member every five minutes;
+  more goes in the thread. The bot creates `#reports` below `#roles` the first time, with `#roles`' visibility, and
+  members can post only in their own report threads.
+- **Report alerts.** Each report posts an alert in `#moderator-only` with **Claim**, **Close**, **Warn**,
+  **Timeout**, **Kick** and **Ban** buttons, for Quest Masters and Quest Guides only. An action from a report is its
+  own case, linked to the report, and listed on the alert. **Close** posts an optional closing note to the reporter,
+  then locks the thread.
+- **Moderator guide.** `#moderator-only` has a pinned post explaining moderation cases: how reports work, which
+  commands and automod open a case, what the bot does when you act, how to review cases with `/cases`, `/case` and
+  `/reason` or on the website, and why Discord's own menus skip the case book. The bot checks it every hour and edits
+  it if the text changed, such as when the log channel moves.
 - **Group voice.** `#lfg` has one button per kind (Dungeon, Raid, World Boss, Leveling, PvP, Hangout). Click one and
   a voice channel opens right away, with a Join link and an **Add details** button to name it, add a note, flag
   needed roles, invite members, and ping the kind's opt-in role. A live card in `#lfg` shows who's in it. The

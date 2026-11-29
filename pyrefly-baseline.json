@@ -184,6 +184,41 @@
     },
     {
       "column": 15,
+      "path": "src/sidequest_bot/plugins/reports.py",
+      "name": "bad-override",
+      "concise_description": "Class member `ReportModal.on_submit` overrides parent class `Modal` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/reports.py",
+      "name": "bad-override",
+      "concise_description": "Class member `ReportActionModal.on_submit` overrides parent class `Modal` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/reports.py",
+      "name": "bad-override",
+      "concise_description": "Class member `CloseReportModal.on_submit` overrides parent class `Modal` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/reports.py",
+      "name": "bad-override",
+      "concise_description": "Class member `MakeReportButton.callback` overrides parent class `DynamicItem` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/reports.py",
+      "name": "bad-override",
+      "concise_description": "Class member `ReportActionButton.callback` overrides parent class `DynamicItem` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
       "path": "src/sidequest_bot/plugins/role_menus.py",
       "name": "bad-override",
       "concise_description": "Class member `RoleMenuButton.callback` overrides parent class `DynamicItem` in an inconsistent manner",

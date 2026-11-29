@@ -1,15 +1,15 @@
 """Private member reports: a numbered case, a private thread with the officers, and an alert to handle it.
 
-Anyone can report: the **Make a report** button on the panel pinned in ``#reports``, ``/report``, or the **Report
+Anyone can report: the **Make a report** button on the panel pinned in ``#rules``, ``/report``, or the **Report
 message** context menu. Each report is a moderation case (``action = "report"``) from the API, so it shares the case
-book's numbering. The bot opens a private thread ``Report #N`` in ``#reports`` (members can read the channel but only
-post in threads they're added to), adds the reporter and every Quest Master and Quest Guide, and posts an alert in
+book's numbering. The bot opens a private thread ``Report #N`` under ``#rules`` (everyone can read it, so everyone
+can be added to a thread there), adds the reporter and every Quest Master and Quest Guide, and posts an alert in
 ``#moderator-only``. The alert's persistent buttons let a handler claim the report, act on the member it's about
 (each action its own case, linked by ``report_number``, through :meth:`ModerationCog.take_action`), or close it with a
 note to the reporter, which locks the thread.
 
-Every ten minutes the bot keeps ``#reports`` in the site guild (``WEB_GUILD_ID``): it creates the channel below
-``#roles`` with ``#roles``' visibility the first time, and keeps the panel pinned there.
+Every ten minutes the bot keeps the panel pinned in the site guild's (``WEB_GUILD_ID``) ``#rules``, and keeps
+``#rules``' permissions letting people post in threads they're added to while nobody opens threads of their own.
 """
 
 import logging
@@ -26,6 +26,7 @@ from sidequest_bot.api_client import APIError
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.channel_sync import find_text_channel, sync_pinned_post
 from sidequest_bot.lib.embeds import Colors, make_embed, truncate
+from sidequest_bot.plugins.gate_messages import RULES_CHANNEL_NAME
 from sidequest_bot.plugins.moderation import (
     ModerationCog,
     build_report_embed,
@@ -34,7 +35,6 @@ from sidequest_bot.plugins.moderation import (
     resolve_target_member,
     resolve_violation,
 )
-from sidequest_bot.plugins.roles_channel import CHANNEL_NAME as ROLES_CHANNEL_NAME
 from sidequest_common.schemas import CaseAction, ModCaseCreate, ModCaseUpdate
 from sidequest_common.settings import WebSettings
 
@@ -46,7 +46,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-REPORTS_CHANNEL_NAME: Final = "reports"
+PANEL_CHANNEL_NAME: Final = RULES_CHANNEL_NAME
+"""Holds the report panel and every report's private thread."""
 ALERT_CHANNEL_NAME: Final = "moderator-only"
 HANDLER_ROLE_NAMES: Final = ("Quest Master", "Quest Guide")
 """Roles that see every report thread and may use the alert's buttons."""
@@ -111,22 +112,33 @@ def report_handlers(guild: discord.Guild) -> list[discord.Member]:
     return list(found.values())
 
 
-def reports_channel_overwrites(
-    anchor_overwrites: Mapping[Any, discord.PermissionOverwrite], everyone: discord.Role
-) -> dict[Any, discord.PermissionOverwrite]:
-    """``anchor_overwrites``' visibility, but nobody posts in the channel itself: only in the threads they're in."""
-    overwrites = {target: discord.PermissionOverwrite(**dict(o)) for target, o in anchor_overwrites.items()}
-    overwrites.setdefault(everyone, discord.PermissionOverwrite())
+_THREAD_POSTING: Final = {
+    "send_messages_in_threads": True,
+    "create_public_threads": False,
+    "create_private_threads": False,
+}
+
+
+def thread_posting_fixes(
+    overwrites: Mapping[Any, discord.PermissionOverwrite], everyone: discord.Role
+) -> dict[discord.Role, discord.PermissionOverwrite]:
+    """The overwrites to change so anyone added to a report thread can post in it, and nobody starts threads.
+
+    ``@everyone`` gets :data:`_THREAD_POSTING`; a role overwrite that denies posting in threads stops denying it.
+    Everything else in each overwrite stays as it was. Empty when the channel is already right.
+    """
+    fixes: dict[discord.Role, discord.PermissionOverwrite] = {}
+    current = overwrites.get(everyone, discord.PermissionOverwrite())
+    if any(getattr(current, name) != value for name, value in _THREAD_POSTING.items()):
+        fixed = discord.PermissionOverwrite(**dict(current))
+        fixed.update(**_THREAD_POSTING)
+        fixes[everyone] = fixed
     for target, overwrite in overwrites.items():
-        if isinstance(target, discord.Role):
-            overwrite.update(
-                send_messages=False,
-                send_messages_in_threads=True,
-                create_public_threads=False,
-                create_private_threads=False,
-                add_reactions=False,
-            )
-    return overwrites
+        if isinstance(target, discord.Role) and target != everyone and overwrite.send_messages_in_threads is False:
+            fixed = discord.PermissionOverwrite(**dict(overwrite))
+            fixed.update(send_messages_in_threads=None)
+            fixes[target] = fixed
+    return fixes
 
 
 def compose_reason(details: str, message: discord.Message | None) -> str:
@@ -157,7 +169,7 @@ def alert_actions(message: discord.Message | None) -> list[str]:
 
 
 def build_panel_embed() -> discord.Embed:
-    """The pinned panel in ``#reports``."""
+    """The panel pinned in ``#rules``."""
     return make_embed(PANEL_TITLE, _PANEL_DESCRIPTION, color=Colors.SITE_GOLD, timestamp=False)
 
 
@@ -388,7 +400,7 @@ async def report_message(interaction: discord.Interaction[SideQuestBot], message
 
 
 class ReportsCog(commands.Cog):
-    """Files member reports, keeps ``#reports`` and its panel, and handles the alert buttons."""
+    """Files member reports, keeps their panel in ``#rules``, and handles the alert buttons."""
 
     def __init__(self, bot: SideQuestBot, *, clock: Any = time.monotonic) -> None:
         self.bot = bot
@@ -439,7 +451,7 @@ class ReportsCog(commands.Cog):
                 ephemeral=True,
             )
             return
-        channel = find_text_channel(guild, REPORTS_CHANNEL_NAME)
+        channel = find_text_channel(guild, PANEL_CHANNEL_NAME)
         if channel is None:
             await interaction.followup.send(
                 "Reports aren't set up on this server yet. Message an officer directly.", ephemeral=True
@@ -713,7 +725,7 @@ class ReportsCog(commands.Cog):
         except discord.HTTPException:
             logger.warning("Couldn't update the alert for report #%s", case.case_number, exc_info=True)
 
-    # --- #reports and its panel -----------------------------------------------------------------------------------
+    # --- The panel in #rules --------------------------------------------------------------------------------------
 
     @tasks.loop(minutes=SYNC_INTERVAL_MINUTES)
     async def _sync_loop(self) -> None:
@@ -721,38 +733,26 @@ class ReportsCog(commands.Cog):
         me = self.bot.user
         if guild is None or me is None:
             return
+        channel = find_text_channel(guild, PANEL_CHANNEL_NAME)
+        if channel is None:
+            return
         try:
-            channel = await self._ensure_channel(guild)
-            if channel is not None:
-                await sync_pinned_post(
-                    channel, me.id, build_panel_embed(), view=build_panel_view(), pin_reason="Report panel"
+            for target, overwrite in thread_posting_fixes(channel.overwrites, guild.default_role).items():
+                await channel.set_permissions(
+                    target, overwrite=overwrite, reason="Let people post in their private report threads"
                 )
+            await sync_pinned_post(
+                channel, me.id, build_panel_embed(), view=build_panel_view(), pin_reason="Report panel"
+            )
         except discord.HTTPException:
             # Must not escape: an unhandled exception stops a tasks.loop for good. Retried next tick.
-            logger.warning("Couldn't sync #%s in guild %s", REPORTS_CHANNEL_NAME, guild.id, exc_info=True)
+            logger.warning(
+                "Couldn't sync the report panel in #%s in guild %s", PANEL_CHANNEL_NAME, guild.id, exc_info=True
+            )
 
     @_sync_loop.before_loop
     async def _before_sync_loop(self) -> None:
         await self.bot.wait_until_ready()
-
-    @staticmethod
-    async def _ensure_channel(guild: discord.Guild) -> discord.TextChannel | None:
-        """The existing ``#reports``, or a new one below ``#roles`` with its visibility, posting only in threads."""
-        existing = find_text_channel(guild, REPORTS_CHANNEL_NAME)
-        if existing is not None:
-            return existing
-        anchor = find_text_channel(guild, ROLES_CHANNEL_NAME)
-        if anchor is None:
-            logger.warning("No #%s in guild %s; can't place #%s", ROLES_CHANNEL_NAME, guild.id, REPORTS_CHANNEL_NAME)
-            return None
-        channel = await guild.create_text_channel(
-            REPORTS_CHANNEL_NAME,
-            overwrites=reports_channel_overwrites(anchor.overwrites, guild.default_role),
-            topic="Privately report something to the officers. Each report gets a private thread.",
-            reason="Auto-created for private member reports, visible like #roles",
-        )
-        await channel.move(after=anchor)
-        return channel
 
 
 async def setup(bot: SideQuestBot) -> None:

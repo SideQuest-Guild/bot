@@ -70,7 +70,6 @@ def _interaction(guild: Mock, user: Mock, cog: ReportsCog, *, message: object = 
 async def _file(
     cog: ReportsCog, guild: Mock, *, reporter: str, about: str | None, details: str = "Spammed my DMs."
 ) -> Mock:
-    await guild.create_text_channel("reports")
     user = named(guild.members, reporter)
     interaction = _interaction(guild, user, cog)
     await cog.open_report(
@@ -205,25 +204,35 @@ class TestHandling:
         assert (await api.get_case(GUILD_ID, report.case_number)).moderator_id is None
 
 
-class TestReportsChannel:
-    async def test_creates_reports_below_roles_where_members_only_post_in_their_threads(
+class TestPanel:
+    async def test_pins_the_panel_in_rules_and_lets_people_post_only_in_their_threads(
         self, guild: Mock, api: SideQuestAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(reports, "_web_settings", lambda: WebSettings(_env_file=None, GUILD_ID=guild.id))
         rules = named(guild.channels, "rules")
-        roles = await guild.create_text_channel("roles", overwrites=dict(rules.overwrites))
-        await roles.move(after=rules)
+        gate = named(guild.roles, "At the Gate")
+        rules.overwrites[guild.default_role] = discord.PermissionOverwrite(send_messages=False, add_reactions=False)
+        rules.overwrites[gate] = discord.PermissionOverwrite(view_channel=True, send_messages_in_threads=False)
+        channel_count = len(guild.channels)
         cog = _make_cog(guild, api)
 
         await cog._sync_loop.coro(cog)
 
-        channel = named(guild.channels, "reports")
-        assert guild.channels.index(channel) == guild.channels.index(roles) + 1
-        everyone = channel.overwrites[guild.default_role]
-        assert everyone.send_messages is False
+        assert len(guild.channels) == channel_count
+        everyone = rules.overwrites[guild.default_role]
+        assert (everyone.send_messages, everyone.add_reactions) == (False, False)
         assert everyone.send_messages_in_threads is True
+        assert everyone.create_public_threads is False
         assert everyone.create_private_threads is False
-        (panel,) = channel.messages
+        assert rules.overwrites[gate].send_messages_in_threads is None
+        assert rules.overwrites[gate].view_channel is True
+        (panel,) = rules.messages
         assert panel.pinned
         assert panel.embeds[0].title == PANEL_TITLE
         assert [item.item.custom_id for item in panel.view.children] == [MAKE_REPORT_CUSTOM_ID]
+
+        rules.set_permissions.reset_mock()
+        await cog._sync_loop.coro(cog)
+
+        rules.set_permissions.assert_not_called()
+        assert len(rules.messages) == 1

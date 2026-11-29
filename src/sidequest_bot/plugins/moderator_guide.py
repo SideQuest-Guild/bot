@@ -6,7 +6,7 @@ A case is the bot's numbered record of one action a moderator took with ``/warn`
 
 Every hour the bot keeps the guide in the site guild's (``WEB_GUILD_ID``) ``#moderator-only`` with
 :func:`~sidequest_bot.lib.channel_sync.sync_pinned_post`: it edits the guide if the text changed (it names the
-configured log channel and ``#reports``, which can move), or posts and pins one if it's missing. It never creates the
+configured log channel and ``#rules``, which can move), or posts and pins one if it's missing. It never creates the
 channel and never touches any other message there, such as report alerts or case logs.
 """
 
@@ -21,7 +21,7 @@ from sidequest_bot.api_client import APIError
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.channel_sync import find_text_channel, sync_pinned_post
 from sidequest_bot.lib.embeds import Colors, make_embed
-from sidequest_bot.plugins.reports import ALERT_CHANNEL_NAME, REPORTS_CHANNEL_NAME
+from sidequest_bot.plugins.reports import ALERT_CHANNEL_NAME, PANEL_CHANNEL_NAME
 from sidequest_common.settings import WebSettings
 
 logger = logging.getLogger(__name__)
@@ -38,9 +38,10 @@ _DESCRIPTION: Final = (
 )
 
 _REPORTS: Final = (
-    "Anyone can report privately: the **Make a report** button in {reports}, `/report`, or right-click a message, "
-    "then Apps, **Report message**. Each report opens a private thread in {reports} that only the reporter and the "
-    "Quest Masters and Quest Guides can see; talk with the reporter there. Its alert lands here with buttons:\n"
+    "Anyone can report privately: the **Make a report** button pinned in {panel}, `/report`, or right-click a "
+    "message, then Apps, **Report message**. Each report opens a private thread under {panel} that only the "
+    "reporter and the Quest Masters and Quest Guides can see; talk with the reporter there. Its alert lands here "
+    "with buttons:\n"
     "**Claim**: you're handling it.\n"
     "**Warn**, **Timeout**, **Kick**, **Ban**: acts on the member it's about, as its own case linked to the report.\n"
     "**Close**: your closing note goes to the reporter in the thread, which is then locked."
@@ -93,11 +94,11 @@ def _web_settings() -> WebSettings:
     return WebSettings()
 
 
-def build_guide_embed(*, log_channel_id: int | None, reports_mention: str, base_url: str) -> discord.Embed:
-    """The guide, naming the configured log channel and ``#reports``, and linking the site's Moderation tab."""
+def build_guide_embed(*, log_channel_id: int | None, panel_mention: str, base_url: str) -> discord.Embed:
+    """The guide, naming the configured log channel and the report panel's channel, and linking the Moderation tab."""
     log = f"<#{log_channel_id}>" if log_channel_id is not None else "the server log (none set yet: `/logging channel`)"
     embed = make_embed(GUIDE_TITLE, _DESCRIPTION, color=Colors.PURPLE, timestamp=False)
-    embed.add_field(name="Reports from members", value=_REPORTS.format(reports=reports_mention), inline=False)
+    embed.add_field(name="Reports from members", value=_REPORTS.format(panel=panel_mention), inline=False)
     embed.add_field(name="Acting without a report", value=_COMMANDS, inline=False)
     embed.add_field(name="What happens when you act", value=_WHAT_HAPPENS.format(log=log), inline=False)
     embed.add_field(name="Talking with the member", value=_TALKING, inline=False)
@@ -136,10 +137,10 @@ class ModeratorGuideCog(commands.Cog):
             # Must not escape: an unhandled exception stops a tasks.loop for good. Retried next tick.
             logger.warning("Failed to fetch guild config for the moderator guide in guild %s", guild.id, exc_info=True)
             return
-        reports = find_text_channel(guild, REPORTS_CHANNEL_NAME)
+        panel = find_text_channel(guild, PANEL_CHANNEL_NAME)
         embed = build_guide_embed(
             log_channel_id=config.log_channel_id,
-            reports_mention=reports.mention if reports is not None else f"#{REPORTS_CHANNEL_NAME}",
+            panel_mention=panel.mention if panel is not None else f"#{PANEL_CHANNEL_NAME}",
             base_url=_web_settings().BASE_URL,
         )
         try:

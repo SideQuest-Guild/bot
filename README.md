@@ -94,11 +94,11 @@ lives there.
   keeps it read-only, and edits its own posts every ten minutes to stay in step with the guild config and badge
   list without ever reposting unchanged content.
 - **Reports.** Anyone can report something privately to the officers: the **Make a report** button pinned in
-  `#reports`, `/report [member]`, or right-click a message, then Apps, **Report message**. The form asks who it's
-  about (optional) and what happened. Each report becomes a numbered case and gets a private thread in `#reports`
+  `#rules`, `/report [member]`, or right-click a message, then Apps, **Report message**. The form asks who it's
+  about (optional) and what happened. Each report becomes a numbered case and gets a private thread under `#rules`
   that only the reporter and the Quest Masters and Quest Guides can see. One report per member every five minutes;
-  more goes in the thread. The bot creates `#reports` below `#roles` the first time, with `#roles`' visibility, and
-  members can post only in their own report threads.
+  more goes in the thread. Every ten minutes the bot keeps `#rules` letting people post in threads they're added to,
+  while nobody can start a thread there.
 - **Report alerts.** Each report posts an alert in `#moderator-only` with **Claim**, **Close**, **Warn**,
   **Timeout**, **Kick** and **Ban** buttons, for Quest Masters and Quest Guides only. An action from a report is its
   own case, linked to the report, and listed on the alert. **Close** posts an optional closing note to the reporter,

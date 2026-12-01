@@ -348,6 +348,18 @@ class TestWhoCommand:
 
         interaction.followup.send.assert_awaited_once_with(UNAVAILABLE_MESSAGE, ephemeral=True)
 
+    async def test_bad_gateway_shows_api_detail(self) -> None:
+        api = AsyncMock()
+        api.get_character.side_effect = APIError(502, "Battle.net answered with something the site can't read yet")
+        cog = _make_cog(api)
+        interaction = _make_interaction(api)
+
+        await CharactersCog.who_command.callback(cog, interaction, "Nox Zul")
+
+        interaction.followup.send.assert_awaited_once_with(
+            "Battle.net answered with something the site can't read yet", ephemeral=True
+        )
+
     async def test_generic_error_reports_try_again(self) -> None:
         api = AsyncMock()
         api.get_character.side_effect = APIError(500, "boom")

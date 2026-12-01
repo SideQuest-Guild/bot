@@ -7,14 +7,13 @@ the command then falls back to the crafters-only view (profession, skill, and wh
 """
 
 import logging
-from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from sidequest_bot.api_client import APIError, GuildCrafters, NotFoundError
+from sidequest_bot.api_client import APIError, GuildCrafters, NotFoundError, battlenet_failure_message
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, make_embed, truncate
 from sidequest_bot.plugins.crafters import character_label
@@ -111,8 +110,8 @@ async def _search_recipe(api: SideQuestAPI, guild_id: int, name: str) -> GuildCr
     except NotFoundError:
         return NOT_DEPLOYED_MESSAGE
     except APIError as exc:
-        if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-            return UNAVAILABLE_MESSAGE
+        if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+            return message
         logger.warning("Recipe search failed for %r", name, exc_info=True)
         return "Couldn't search recipes right now; try again shortly."
 
@@ -124,8 +123,8 @@ async def _fetch_recipe_embed(api: SideQuestAPI, recipe_id: int) -> discord.Embe
     except NotFoundError:
         return None
     except APIError as exc:
-        if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-            return UNAVAILABLE_MESSAGE
+        if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+            return message
         logger.warning("Recipe detail fetch failed for %s", recipe_id, exc_info=True)
         return UNAVAILABLE_MESSAGE
     return build_recipe_embed(recipe)

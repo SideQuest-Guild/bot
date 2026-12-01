@@ -26,6 +26,7 @@ from sidequest_bot.api_client import (
     AuctionWatchCreate,
     ItemAuctionPrice,
     NotFoundError,
+    battlenet_failure_message,
 )
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, link_button, link_view, make_embed, truncate
@@ -267,8 +268,8 @@ class AuctionsCog(commands.Cog):
             await interaction.followup.send("That item is gone.", ephemeral=True)
             return
         except APIError as exc:
-            if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-                await interaction.followup.send(UNAVAILABLE_MESSAGE, ephemeral=True)
+            if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+                await interaction.followup.send(message, ephemeral=True)
                 return
             logger.warning("Price lookup failed for item %s", item, exc_info=True)
             await interaction.followup.send("Couldn't look up prices right now; try again shortly.", ephemeral=True)
@@ -304,8 +305,8 @@ class AuctionsCog(commands.Cog):
                     ephemeral=True,
                 )
                 return
-            if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-                await interaction.followup.send(UNAVAILABLE_MESSAGE, ephemeral=True)
+            if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+                await interaction.followup.send(message, ephemeral=True)
                 return
             logger.warning("Setting auction watch failed for item %s", item, exc_info=True)
             await interaction.followup.send("Couldn't save that watch right now; try again shortly.", ephemeral=True)
@@ -331,8 +332,8 @@ class AuctionsCog(commands.Cog):
             await interaction.followup.send(exc.detail, ephemeral=True)
             return
         except APIError as exc:
-            if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-                await interaction.followup.send(UNAVAILABLE_MESSAGE, ephemeral=True)
+            if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+                await interaction.followup.send(message, ephemeral=True)
                 return
             logger.warning("Removing auction watch failed for item %s", item, exc_info=True)
             await interaction.followup.send("Couldn't remove that watch right now; try again shortly.", ephemeral=True)
@@ -352,8 +353,8 @@ class AuctionsCog(commands.Cog):
             await interaction.followup.send(exc.detail, ephemeral=True)
             return
         except APIError as exc:
-            if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-                await interaction.followup.send(UNAVAILABLE_MESSAGE, ephemeral=True)
+            if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+                await interaction.followup.send(message, ephemeral=True)
                 return
             logger.warning("Listing auction watches failed", exc_info=True)
             await interaction.followup.send("Couldn't load your watches right now; try again shortly.", ephemeral=True)

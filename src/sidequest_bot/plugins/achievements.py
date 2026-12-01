@@ -9,14 +9,13 @@ data at the edge (``EDGE_REFERENCE_CACHE`` in the website's ``reference/controll
 import asyncio
 import logging
 from datetime import datetime, timedelta
-from http import HTTPStatus
 from typing import TYPE_CHECKING, cast
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from sidequest_bot.api_client import APIError, NotFoundError
+from sidequest_bot.api_client import APIError, NotFoundError, battlenet_failure_message
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, link_button, link_view, make_embed, truncate
 
@@ -140,8 +139,8 @@ async def _fetch_achievement_embed(
     except NotFoundError:
         return "That achievement is gone."
     except APIError as exc:
-        if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-            return UNAVAILABLE_MESSAGE
+        if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+            return message
         logger.warning("Achievement lookup failed for %s", achievement_id, exc_info=True)
         return "Couldn't look up that achievement right now; try again shortly."
     return build_achievement_embed(found)
@@ -206,8 +205,8 @@ class AchievementsCog(commands.Cog):
         try:
             achievements = await _cache.get(self.bot.api)
         except APIError as exc:
-            if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-                await interaction.followup.send(UNAVAILABLE_MESSAGE, ephemeral=True)
+            if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+                await interaction.followup.send(message, ephemeral=True)
                 return
             logger.warning("Achievement catalog failed to build", exc_info=True)
             await interaction.followup.send(

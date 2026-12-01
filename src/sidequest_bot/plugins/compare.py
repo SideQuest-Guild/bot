@@ -6,14 +6,13 @@ the same roster/Battle.net rules and error handling apply to each side.
 
 import asyncio
 import logging
-from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from sidequest_bot.api_client import APIError, CharacterPage, NotFoundError
+from sidequest_bot.api_client import APIError, CharacterPage, NotFoundError, battlenet_failure_message
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, make_embed, truncate
 from sidequest_bot.plugins.characters import (
@@ -41,8 +40,8 @@ async def _fetch_character(api: SideQuestAPI, slug: str) -> CharacterPage | str:
     except NotFoundError as exc:
         return exc.detail
     except APIError as exc:
-        if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-            return UNAVAILABLE_MESSAGE
+        if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+            return message
         logger.warning("Character lookup failed for %r", slug, exc_info=True)
         return "Couldn't compare those characters right now; try again shortly."
 

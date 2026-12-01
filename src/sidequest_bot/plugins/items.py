@@ -7,14 +7,13 @@ search happens on submit rather than as-you-type, and a failed search says so. T
 
 import logging
 import re
-from http import HTTPStatus
 from typing import TYPE_CHECKING, cast
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from sidequest_bot.api_client import APIError, Item, ItemSummary, NotFoundError
+from sidequest_bot.api_client import APIError, Item, ItemSummary, NotFoundError, battlenet_failure_message
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, link_button, link_view, make_embed, truncate
 
@@ -98,8 +97,8 @@ async def _fetch_item_embed(interaction: discord.Interaction[SideQuestBot], item
     except NotFoundError:
         return "That item is gone."
     except APIError as exc:
-        if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-            return UNAVAILABLE_MESSAGE
+        if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+            return message
         logger.warning("Item lookup failed for %s", item_id, exc_info=True)
         return "Couldn't look up that item right now; try again shortly."
     return build_item_embed(item)
@@ -156,8 +155,8 @@ class ItemsCog(commands.Cog):
         try:
             page = await self.bot.api.search_items(name)
         except APIError as exc:
-            if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-                await interaction.followup.send(UNAVAILABLE_MESSAGE, ephemeral=True)
+            if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+                await interaction.followup.send(message, ephemeral=True)
                 return
             logger.warning("Item search failed for %r", name, exc_info=True)
             await interaction.followup.send("Couldn't search items right now; try again shortly.", ephemeral=True)

@@ -8,14 +8,13 @@ stalling; the ``/beast`` command itself, which has no such budget, waits out a s
 
 import asyncio
 import logging
-from http import HTTPStatus
 from typing import TYPE_CHECKING, cast
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from sidequest_bot.api_client import APIError, NotFoundError
+from sidequest_bot.api_client import APIError, NotFoundError, battlenet_failure_message
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, link_button, link_view, make_embed, truncate
 
@@ -112,8 +111,8 @@ async def _fetch_beast_embed(interaction: discord.Interaction[SideQuestBot], cre
     except NotFoundError:
         return "That's not a tameable beast."
     except APIError as exc:
-        if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-            return UNAVAILABLE_MESSAGE
+        if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+            return message
         logger.warning("Beast lookup failed for %s", creature_id, exc_info=True)
         return "Couldn't look up that beast right now; try again shortly."
     return build_beast_embed(beast)
@@ -181,8 +180,8 @@ class BeastsCog(commands.Cog):
         try:
             matches = await self.bot.api.search_beasts(name, family_id=family_id, limit=MAX_AUTOCOMPLETE_RESULTS)
         except APIError as exc:
-            if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-                await interaction.followup.send(UNAVAILABLE_MESSAGE, ephemeral=True)
+            if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+                await interaction.followup.send(message, ephemeral=True)
                 return
             logger.warning("Beast search failed for %r", name, exc_info=True)
             await interaction.followup.send("Couldn't search beasts right now; try again shortly.", ephemeral=True)

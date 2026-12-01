@@ -5,14 +5,13 @@ autocomplete calls it live rather than flattening a catalog the way :mod:`sidequ
 """
 
 import logging
-from http import HTTPStatus
 from typing import TYPE_CHECKING, cast
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from sidequest_bot.api_client import APIError, NotFoundError
+from sidequest_bot.api_client import APIError, NotFoundError, battlenet_failure_message
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, link_button, link_view, make_embed, truncate
 from sidequest_common.schemas import QUEST_SEARCH_LIMIT, QUEST_SEARCH_MIN_LENGTH
@@ -189,8 +188,8 @@ async def _fetch_quest_embed(interaction: discord.Interaction[SideQuestBot], que
     except NotFoundError:
         return "That quest is gone."
     except APIError as exc:
-        if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-            return UNAVAILABLE_MESSAGE
+        if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+            return message
         logger.warning("Quest lookup failed for %s", quest_id, exc_info=True)
         return "Couldn't look up that quest right now; try again shortly."
     return build_quest_embed(quest)
@@ -255,8 +254,8 @@ class QuestsCog(commands.Cog):
         try:
             matches = await self.bot.api.search_quests(name, limit=QUEST_SEARCH_LIMIT)
         except APIError as exc:
-            if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
-                await interaction.followup.send(UNAVAILABLE_MESSAGE, ephemeral=True)
+            if (message := battlenet_failure_message(exc, UNAVAILABLE_MESSAGE)) is not None:
+                await interaction.followup.send(message, ephemeral=True)
                 return
             logger.warning("Quest search failed for %r", name, exc_info=True)
             await interaction.followup.send("Couldn't search quests right now; try again shortly.", ephemeral=True)

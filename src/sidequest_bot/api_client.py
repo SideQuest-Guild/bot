@@ -540,6 +540,20 @@ class APIResponseShapeError(APIError):
     """
 
 
+def battlenet_failure_message(exc: APIError, unavailable_message: str) -> str | None:
+    """Member-facing text for a Battle.net-related failure, or ``None`` if ``exc`` is something else.
+
+    503 means Battle.net didn't answer or isn't configured, so ``unavailable_message`` fits. 502 means Battle.net
+    answered with something the API couldn't parse; ``exc.detail`` already explains that to the member, and it's
+    not worth a warning traceback since it's a known, API-reported condition.
+    """
+    if exc.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
+        return unavailable_message
+    if exc.status_code == HTTPStatus.BAD_GATEWAY:
+        return exc.detail
+    return None
+
+
 def _parse[T](validate: Callable[[object], T], data: object) -> T:
     """Validate an API response with ``validate``, turning a schema mismatch into :class:`APIResponseShapeError`."""
     try:

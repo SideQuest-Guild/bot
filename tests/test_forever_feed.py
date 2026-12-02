@@ -222,7 +222,7 @@ def _tracker_post(post_id: int, *, category_id: int, title: str) -> dict[str, ob
 
 class TestFetchBlueItems:
     @respx.mock
-    async def test_keeps_forever_posts_and_fetches_each_category_and_body_once(self) -> None:
+    async def test_keeps_forever_posts_reads_categories_once_and_bodies_every_check(self) -> None:
         respx.get(TRACKER_URL).mock(
             return_value=httpx.Response(
                 200,
@@ -241,18 +241,30 @@ class TestFetchBlueItems:
             return_value=httpx.Response(200, json={"category": {"slug": "general-discussion"}})
         )
         detail = respx.get(f"{FORUMS_URL}/posts/10.json").mock(
-            return_value=httpx.Response(200, json={"raw": "We fixed it.", "cooked": "<p>We fixed it.</p>"})
+            side_effect=[
+                httpx.Response(200, json={"raw": "We fixed it.", "cooked": "<p>We fixed it.</p>"}),
+                # Blizzard edits the post after posting it: the next check must see the new section.
+                httpx.Response(
+                    200,
+                    json={
+                        "raw": "We fixed it.\n\n**Dungeons**\n\n* **Scholomance**\n  * Rattlegore respawns.",
+                        "cooked": "<p>We fixed it.</p>",
+                    },
+                ),
+            ]
         )
         cog = _cog()
 
-        items = await cog._fetch_blue_items()
-        await cog._fetch_blue_items()
+        first = await cog._fetch_blue_items()
+        edited = await cog._fetch_blue_items()
 
-        assert [(item.url, item.body, item.byline) for item in items] == [
+        assert [(item.url, item.body, item.byline) for item in first] == [
             (f"{FORUMS_URL}/p/10", "We fixed it.", "Blue post by Kaivax")
         ]
+        assert first[0].instance_changes == ()
+        assert [name for name, _ in edited[0].instance_changes] == ["Scholomance"]
         assert forever_category.call_count == 1
-        assert detail.call_count == 1
+        assert detail.call_count == 2
 
     @respx.mock
     async def test_tracker_outage_yields_nothing_without_raising(self) -> None:

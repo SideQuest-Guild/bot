@@ -4,7 +4,8 @@ Every ``CHECK_INTERVAL_SECONDS``, if any guild has a feed channel configured, th
 
 - the Blizzard forums' blue-post tracker, kept to posts in a WoW: Forever category (any category whose slug says
   ``forever``, so new Forever subforums count without a code change) or titled "WoW: Forever"/"Warcraft: Forever",
-  each rendered from the post's own Markdown;
+  each rendered from the post's own Markdown, read again every check because Blizzard edits hotfix posts after
+  posting them (a section added later must still reach its class hall or instance post);
 - Wowhead's news RSS, kept to items in its ``Forever`` category.
 
 Then, per guild, it posts every item from the last ``MAX_AGE`` whose link isn't already on one of its recent messages
@@ -476,10 +477,11 @@ class ForeverFeedCog(commands.Cog):
         }
         now = datetime.now(UTC)
         for post in page.posts:
-            if post.id in self._blue_items or now - post.created_at > MAX_AGE:
+            if now - post.created_at > MAX_AGE or not is_forever_post(post, forever_ids):
                 continue
-            if not is_forever_post(post, forever_ids):
-                continue
+            # Read again every check, not once: Blizzard edits a hotfix post after posting it (the December 1 one
+            # gained its Dungeons section 29 minutes in), and the tracker says nothing about edits. A body read
+            # once kept the first version, so the instance posts never got those changes.
             detail = await self._get_json(f"{FORUMS_URL}/posts/{post.id}.json", PostDetail)
             if detail is not None:
                 self._blue_items[post.id] = blue_post_item(post, detail)

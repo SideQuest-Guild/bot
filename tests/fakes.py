@@ -38,6 +38,8 @@ def _bot_author() -> MagicMock:
     author = MagicMock(spec=discord.ClientUser)
     author.id = BOT_USER_ID
     author.bot = True
+    author.name = "game master"
+    author.display_name = "game master"
     return author
 
 

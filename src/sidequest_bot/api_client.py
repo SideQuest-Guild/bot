@@ -22,6 +22,8 @@ from sidequest_common.schemas import (
     BadgeSyncReport,
     BeastFamilySchema,
     BeastSchema,
+    CaseAttachmentsWanted,
+    CaseMessageIn,
     CaseTranscript,
     ConfirmByDiscordRequest,
     CouncilLogEntry,
@@ -625,18 +627,32 @@ class SideQuestAPI:
         path: str,
         *,
         body: BaseModel | None = None,
+        content: bytes | None = None,
+        content_type: str | None = None,
         params: dict[str, Any] | None = None,
         exclude_unset: bool = False,
     ) -> Any:
         json = body.model_dump(mode="json", exclude_unset=exclude_unset) if body is not None else None
         retrying = _retrying(_never_sent if method == "POST" else _is_retryable)
         try:
-            return await retrying(self._send, method, path, json=json, params=params)
+            return await retrying(
+                self._send, method, path, json=json, content=content, content_type=content_type, params=params
+            )
         except httpx.TransportError as exc:
             raise APIUnavailableError(HTTPStatus.SERVICE_UNAVAILABLE, f"API unreachable: {exc!r}") from exc
 
-    async def _send(self, method: str, path: str, *, json: Any, params: dict[str, Any] | None) -> Any:
-        response = await self._client.request(method, path, json=json, params=params, headers=self._headers)
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Any,
+        content: bytes | None,
+        content_type: str | None,
+        params: dict[str, Any] | None,
+    ) -> Any:
+        headers = {**self._headers, "Content-Type": content_type} if content_type is not None else self._headers
+        response = await self._client.request(method, path, json=json, content=content, params=params, headers=headers)
         if response.status_code == HTTPStatus.NO_CONTENT:
             return None
         if response.is_error:
@@ -791,9 +807,48 @@ class SideQuestAPI:
         )
         return _parse(ModCaseSchema.model_validate, data)
 
-    async def save_case_transcript(self, guild_id: int, case_number: int, transcript: CaseTranscript) -> None:
-        """Replace a report or response case's saved transcript. Report/response cases only (400 otherwise)."""
-        await self._request("PUT", f"{self._guild(guild_id)}/cases/{case_number}/transcript", body=transcript)
+    async def upsert_case_message(
+        self, guild_id: int, case_number: int, message_id: int, message: CaseMessageIn
+    ) -> CaseAttachmentsWanted:
+        """Record one message from a report/response thread's live transcript, as it's posted or edited.
+
+        Returns the attachments on this message the site still wants uploaded.
+        """
+        data = await self._request(
+            "PUT", f"{self._guild(guild_id)}/cases/{case_number}/messages/{message_id}", body=message
+        )
+        return _parse(CaseAttachmentsWanted.model_validate, data)
+
+    async def delete_case_message(self, guild_id: int, case_number: int, message_id: int) -> None:
+        """Mark a recorded thread message deleted. Raises NotFoundError if it was never recorded."""
+        await self._request("DELETE", f"{self._guild(guild_id)}/cases/{case_number}/messages/{message_id}")
+
+    async def upload_case_message_attachment(  # noqa: PLR0917 - every segment is a distinct path id the route needs
+        self,
+        guild_id: int,
+        case_number: int,
+        message_id: int,
+        attachment_id: int,
+        data: bytes,
+        content_type: str | None,
+    ) -> None:
+        """Store one attachment's bytes once the site has asked for them. Raises NotFoundError if unknown."""
+        await self._request(
+            "PUT",
+            f"{self._guild(guild_id)}/cases/{case_number}/messages/{message_id}/attachments/{attachment_id}",
+            content=data,
+            content_type=content_type,
+        )
+
+    async def save_case_transcript(
+        self, guild_id: int, case_number: int, transcript: CaseTranscript
+    ) -> CaseAttachmentsWanted:
+        """Merge a report or response case's saved transcript. Report/response cases only (400 otherwise).
+
+        Returns every attachment of the case still missing data and within the size cap.
+        """
+        data = await self._request("PUT", f"{self._guild(guild_id)}/cases/{case_number}/transcript", body=transcript)
+        return _parse(CaseAttachmentsWanted.model_validate, data)
 
     # --- Incidents
 

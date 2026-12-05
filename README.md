@@ -117,8 +117,10 @@ lives there.
   incident so officers see the whole story together. Press **Incident** on a report's alert, or use `/incident new`,
   `add`, `remove`, `show`, `close` and `reopen`. Each incident keeps one post in `#moderator-only`, listing every
   case oldest first and kept current, and shows on the website's Officers page with its saved transcripts.
-- **Transcripts.** Closing a report or a response thread, by anyone, saves everything said in it to the case, for
-  officers to read on the website; nobody else can.
+- **Transcripts.** While a report or response thread is open, the bot records every message as it's posted, edited
+  or deleted, including any attachments, so what officers read later is what actually happened even if something
+  was removed before the thread closed. Closing the thread reads it one more time to catch anything missed, and only
+  officers can read it on the website; nobody else can.
 - **Idle threads.** Two days with no new messages in a report or response thread, and the bot asks right there
   whether it should stay open or close, with **Close** and **Keep open** buttons; the reporter (for a report) or
   any officer can answer. Left unanswered for a day, it closes itself with a note saying so.

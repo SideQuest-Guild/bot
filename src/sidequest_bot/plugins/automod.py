@@ -19,9 +19,9 @@ from discord.ext import commands, tasks
 
 from sidequest_bot.api_client import APIError
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
-from sidequest_bot.lib.embeds import Colors, make_embed
+from sidequest_bot.lib.embeds import Colors, make_embed, truncate
 from sidequest_bot.plugins.moderation import build_case_embed, resolve_violation
-from sidequest_common.schemas import CaseAction, GuildConfigUpdate, ModCaseCreate
+from sidequest_common.schemas import NAME_MAX_LENGTH, CaseAction, GuildConfigUpdate, ModCaseCreate
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +222,7 @@ class AutomodCog(commands.Cog):
 
         bot_user = self.bot.user
         moderator_id = bot_user.id if bot_user is not None else member.id
+        moderator_name = truncate((bot_user or member).display_name, NAME_MAX_LENGTH)
         case = await self.bot.api.create_case(
             guild.id,
             ModCaseCreate(
@@ -230,6 +231,8 @@ class AutomodCog(commands.Cog):
                 moderator_id=moderator_id,
                 reason=rule.name,
                 duration_seconds=duration_seconds,
+                user_name=truncate(member.display_name, NAME_MAX_LENGTH),
+                moderator_name=moderator_name,
             ),
         )
         moderator_line = bot_user.mention if bot_user is not None else "Automod"

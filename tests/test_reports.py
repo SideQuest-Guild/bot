@@ -2,14 +2,14 @@
 
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import discord
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from sidequest_bot.api_client import SideQuestAPI  # pytest resolves fixture annotations at runtime
+from sidequest_bot.api_client import APIError, SideQuestAPI  # pytest resolves fixture annotations at runtime
 from sidequest_bot.plugins import reports
 from sidequest_bot.plugins.moderation import ModerationCog
 from sidequest_bot.plugins.reports import (
@@ -26,7 +26,7 @@ from sidequest_bot.plugins.reports import (
     ResponseCloseButton,
     report_member,
 )
-from sidequest_common.models import ModCase, ModCaseMessage
+from sidequest_common.models import ModCase, ModCaseAttachment, ModCaseMessage
 from sidequest_common.schemas import CaseAction
 from sidequest_common.settings import WebSettings
 from tests import fakes
@@ -53,11 +53,13 @@ def _make_cog(guild: Mock, api: SideQuestAPI) -> ReportsCog:
     now = [1000.0]
     cog._clock = lambda: now[0]
     cog._last_report_at = {}
+    cog._tracked_threads = {}
     moderation = ModerationCog.__new__(ModerationCog)
     cog.bot = SimpleNamespace(
         api=api,
         user=SimpleNamespace(id=fakes.BOT_USER_ID),
         get_guild=lambda gid: guild if gid == guild.id else None,
+        get_channel=lambda cid: next((t for t in guild.threads if t.id == cid), None),
         send_log=AsyncMock(),
         fetch_user=AsyncMock(),
     )
@@ -299,6 +301,85 @@ async def _transcript_contents(database_url: str, case_number: int) -> list[str]
         contents = list(rows.scalars().all())
     await engine.dispose()
     return contents
+
+
+async def _case_message_row(database_url: str, case_number: int, message_id: int) -> object | None:
+    """``(content, edited_at, deleted_at, edits)`` for one recorded message, or ``None`` if never recorded."""
+    engine = create_async_engine(database_url)
+    async with engine.connect() as conn:
+        case_id = (await conn.execute(select(ModCase.id).where(ModCase.case_number == case_number))).scalar_one()
+        row = (
+            await conn.execute(
+                select(
+                    ModCaseMessage.content, ModCaseMessage.edited_at, ModCaseMessage.deleted_at, ModCaseMessage.edits
+                ).where(ModCaseMessage.case_id == case_id, ModCaseMessage.message_id == message_id)
+            )
+        ).first()
+    await engine.dispose()
+    return row
+
+
+async def _attachment_data(database_url: str, case_number: int, message_id: int, attachment_id: int) -> bytes | None:
+    engine = create_async_engine(database_url)
+    async with engine.connect() as conn:
+        case_id = (await conn.execute(select(ModCase.id).where(ModCase.case_number == case_number))).scalar_one()
+        message_row_id = (
+            await conn.execute(
+                select(ModCaseMessage.id).where(
+                    ModCaseMessage.case_id == case_id, ModCaseMessage.message_id == message_id
+                )
+            )
+        ).scalar_one()
+        data = (
+            await conn.execute(
+                select(ModCaseAttachment.data).where(
+                    ModCaseAttachment.message_row_id == message_row_id,
+                    ModCaseAttachment.attachment_id == attachment_id,
+                )
+            )
+        ).scalar_one_or_none()
+    await engine.dispose()
+    return data
+
+
+def _fake_attachment(
+    attachment_id: int,
+    *,
+    filename: str = "proof.png",
+    content_type: str | None = "image/png",
+    size: int = 1024,
+    url: str = "https://cdn.discordapp.com/attachments/1/2/proof.png",
+    data: bytes = b"attachment-bytes",
+) -> Mock:
+    attachment = MagicMock(spec=discord.Attachment)
+    attachment.id = attachment_id
+    attachment.filename = filename
+    attachment.content_type = content_type
+    attachment.size = size
+    attachment.url = url
+    attachment.read = AsyncMock(return_value=data)
+    return attachment
+
+
+def _fake_incoming_message(
+    channel: Mock,
+    *,
+    author: Mock,
+    content: str = "hello",
+    attachments: list[Mock] = (),
+    message_id: int | None = None,
+    edited_at: object | None = None,
+) -> Mock:
+    """A message as received from the gateway (unlike ``channel.send``, the author isn't always the bot)."""
+    message = MagicMock(spec=discord.Message)
+    message.id = message_id if message_id is not None else next(fakes._ids)
+    message.channel = channel
+    message.author = author
+    message.content = content
+    message.attachments = list(attachments)
+    message.created_at = discord.utils.utcnow()
+    message.edited_at = edited_at
+    return message
 
 
 class TestAskForSide:
@@ -621,3 +702,157 @@ class TestIdleThreads:
         await cog.handle_idle_prompt(interaction, report.case_number, "close", coffee)
 
         assert isinstance(interaction.response.send_modal.await_args.args[0], CloseReportModal)
+
+
+class TestCaseNames:
+    async def test_a_report_carries_the_reporters_and_members_display_names(
+        self, guild: Mock, api: SideQuestAPI
+    ) -> None:
+        cog = _make_cog(guild, api)
+
+        await _file(cog, guild, reporter="alex", about="stranger")
+
+        (report,) = await api.list_cases(GUILD_ID)
+        assert (report.reporter_name, report.user_name) == ("Alex", "Stranger")
+
+    async def test_a_response_carries_the_members_and_officers_display_names(
+        self, guild: Mock, api: SideQuestAPI
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        lyra = named(guild.members, "lyra")
+        interaction = _interaction(guild, lyra, cog, message=_alert(guild))
+
+        await cog.ask_for_side(interaction, report.case_number, "Tell us.", member_id=None)
+
+        response, _ = await api.list_cases(GUILD_ID)
+        assert (response.user_name, response.moderator_name) == ("Stranger", "Lyra")
+
+    async def test_a_warning_from_a_report_carries_the_moderators_display_name(
+        self, guild: Mock, api: SideQuestAPI
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        coffee = named(guild.members, "coffee")
+        interaction = _interaction(guild, coffee, cog, message=_alert(guild))
+
+        await cog.act_on_report(interaction, report.case_number, CaseAction.WARN, "Keep it civil.", None)
+
+        warn, _ = await api.list_cases(GUILD_ID)
+        assert (warn.user_name, warn.moderator_name) == ("Stranger", "Coffee")
+
+    async def test_claiming_a_report_sends_the_claimers_display_name(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        coffee = named(guild.members, "coffee")
+        interaction = _interaction(guild, coffee, cog, message=_alert(guild))
+
+        await cog.claim_report(interaction, report.case_number)
+
+        claimed = await api.get_case(GUILD_ID, report.case_number)
+        assert claimed.moderator_name == "Coffee"
+
+
+class TestLiveTranscriptCapture:
+    async def test_a_message_in_a_tracked_thread_is_recorded_and_its_wanted_attachment_uploaded(
+        self, guild: Mock, api: SideQuestAPI, database_url: str
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        (thread,) = guild.threads
+        attachment = _fake_attachment(1, data=b"here's proof")
+        message = _fake_incoming_message(
+            thread, author=named(guild.members, "alex"), content="here's proof", attachments=[attachment]
+        )
+
+        await cog.on_message(message)
+
+        row = await _case_message_row(database_url, report.case_number, message.id)
+        assert row is not None
+        assert row.content == "here's proof"
+        stored = await _attachment_data(database_url, report.case_number, message.id, attachment.id)
+        assert stored == b"here's proof"
+
+    async def test_an_edit_is_sent_with_its_edited_at(self, guild: Mock, api: SideQuestAPI, database_url: str) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        (thread,) = guild.threads
+        alex = named(guild.members, "alex")
+        original = _fake_incoming_message(thread, author=alex, content="origianl typo")
+        await cog.on_message(original)
+        edited = _fake_incoming_message(thread, author=alex, content="original", message_id=original.id)
+        edited.edited_at = discord.utils.utcnow()
+        payload = SimpleNamespace(channel_id=thread.id, message_id=edited.id, cached_message=edited)
+
+        await cog.on_raw_message_edit(payload)
+
+        row = await _case_message_row(database_url, report.case_number, edited.id)
+        assert row.content == "original"
+        assert row.edited_at is not None
+        assert row.edits
+        assert row.edits[0]["content"] == "origianl typo"
+
+    async def test_a_delete_sends_the_cached_message_then_deletes_it(
+        self, guild: Mock, api: SideQuestAPI, database_url: str
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        (thread,) = guild.threads
+        alex = named(guild.members, "alex")
+        message = _fake_incoming_message(thread, author=alex, content="never recorded while the bot ran")
+        payload = SimpleNamespace(channel_id=thread.id, message_id=message.id, cached_message=message)
+
+        await cog.on_raw_message_delete(payload)
+
+        row = await _case_message_row(database_url, report.case_number, message.id)
+        assert row is not None
+        assert row.content == "never recorded while the bot ran"
+        assert row.deleted_at is not None
+
+    async def test_a_message_in_an_untracked_channel_sends_nothing(
+        self, guild: Mock, api: SideQuestAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cog = _make_cog(guild, api)
+        spy = AsyncMock()
+        monkeypatch.setattr(api, "upsert_case_message", spy)
+        channel = named(guild.channels, "moderator-only")
+        message = _fake_incoming_message(channel, author=named(guild.members, "alex"))
+
+        await cog.on_message(message)
+
+        spy.assert_not_called()
+
+    async def test_an_api_failure_recording_a_message_does_not_raise(
+        self, guild: Mock, api: SideQuestAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (thread,) = guild.threads
+        monkeypatch.setattr(api, "upsert_case_message", AsyncMock(side_effect=APIError(500, "boom")))
+        message = _fake_incoming_message(thread, author=named(guild.members, "alex"))
+
+        await cog.on_message(message)
+
+    async def test_closing_uploads_wanted_attachments_read_at_close(
+        self, guild: Mock, api: SideQuestAPI, database_url: str
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        alert = _alert(guild)
+        lyra = named(guild.members, "lyra")
+        (thread,) = guild.threads
+        posted = await thread.send("Here's a screenshot.")
+        attachment = _fake_attachment(7, data=b"screenshot bytes")
+        posted.attachments = [attachment]
+
+        await cog.close_report(_interaction(guild, lyra, cog, message=alert), report.case_number, "Handled.")
+
+        stored = await _attachment_data(database_url, report.case_number, posted.id, attachment.id)
+        assert stored == b"screenshot bytes"

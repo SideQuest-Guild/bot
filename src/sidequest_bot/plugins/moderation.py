@@ -18,7 +18,7 @@ from discord.ext import commands
 
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, make_embed, truncate, user_line
-from sidequest_common.schemas import CaseAction, ModCaseCreate, ModCaseSchema, ModCaseUpdate
+from sidequest_common.schemas import NAME_MAX_LENGTH, CaseAction, ModCaseCreate, ModCaseSchema, ModCaseUpdate
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -482,6 +482,7 @@ class ModerationCog(commands.Cog):
             reason=reason,
             duration_seconds=int(duration.total_seconds()) if duration is not None else None,
             report_number=report_number,
+            user_name=truncate(target.display_name, NAME_MAX_LENGTH),
         )
 
     @staticmethod
@@ -512,6 +513,7 @@ class ModerationCog(commands.Cog):
         reason: str | None,
         duration_seconds: int | None = None,
         report_number: int | None = None,
+        user_name: str | None = None,
     ) -> ModCaseSchema:
         """Create the case via the API and post the log embed."""
         case = await self.bot.api.create_case(
@@ -523,6 +525,8 @@ class ModerationCog(commands.Cog):
                 reason=reason,
                 duration_seconds=duration_seconds,
                 report_number=report_number,
+                user_name=user_name,
+                moderator_name=truncate(moderator.display_name, NAME_MAX_LENGTH),
             ),
         )
         embed = build_case_embed(case, target_line=target_line, moderator_line=user_line(moderator))

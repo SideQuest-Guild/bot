@@ -15,7 +15,7 @@ Every ten minutes the bot keeps the panel pinned in the site guild's (``WEB_GUIL
 import logging
 import re
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Final, Self
 
@@ -23,7 +23,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from sidequest_bot.api_client import APIError
+from sidequest_bot.api_client import APIError, NotFoundError
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.channel_sync import find_text_channel, sync_pinned_post
 from sidequest_bot.lib.embeds import Colors, make_embed, truncate
@@ -42,13 +42,17 @@ from sidequest_bot.plugins.moderation import (
     thread_url,
 )
 from sidequest_common.schemas import (
+    ATTACHMENT_MAX_BYTES,
+    NAME_MAX_LENGTH,
     THREAD_CASE_ACTIONS,
     TRANSCRIPT_CONTENT_MAX_LENGTH,
     TRANSCRIPT_MAX_ATTACHMENTS,
     TRANSCRIPT_MAX_MESSAGES,
     CaseAction,
+    CaseAttachmentIn,
+    CaseAttachmentsWanted,
+    CaseMessageIn,
     CaseTranscript,
-    CaseTranscriptMessage,
     ModCaseCreate,
     ModCaseUpdate,
 )
@@ -176,6 +180,30 @@ def alert_actions(message: discord.Message | None) -> list[str]:
         if field.name == ACTIONS_FIELD_NAME and field.value:
             return field.value.splitlines()
     return []
+
+
+def case_attachment_in(attachment: discord.Attachment) -> CaseAttachmentIn:
+    """One Discord attachment, as the API's ``CaseAttachmentIn``."""
+    return CaseAttachmentIn(
+        attachment_id=attachment.id,
+        filename=attachment.filename,
+        content_type=attachment.content_type,
+        size=attachment.size,
+        url=attachment.url,
+    )
+
+
+def case_message_in(message: discord.Message, *, edited_at: datetime | None = None) -> CaseMessageIn:
+    """One Discord message, as the API's ``CaseMessageIn``; ``edited_at`` overrides ``message.edited_at``."""
+    return CaseMessageIn(
+        message_id=message.id,
+        author_id=message.author.id,
+        author_name=truncate(message.author.display_name, NAME_MAX_LENGTH),
+        content=truncate(message.content or "", TRANSCRIPT_CONTENT_MAX_LENGTH),
+        attachments=[case_attachment_in(attachment) for attachment in message.attachments][:TRANSCRIPT_MAX_ATTACHMENTS],
+        posted_at=message.created_at,
+        edited_at=edited_at if edited_at is not None else message.edited_at,
+    )
 
 
 # --- Embeds and views --------------------------------------------------------------------------------------------
@@ -647,6 +675,9 @@ class ReportsCog(commands.Cog):
         self.bot = bot
         self._clock = clock
         self._last_report_at: dict[int, float] = {}
+        self._tracked_threads: dict[int, tuple[int, int]] = {}
+        """``thread_id -> (guild_id, case_number)`` for every open report/response thread; seeded and refreshed by
+        :meth:`_sync_loop`, kept current in between by :meth:`open_report`/:meth:`ask_for_side` and the close path."""
         self._sync_loop.start()
         self._idle_loop.start()
 
@@ -717,6 +748,8 @@ class ReportsCog(commands.Cog):
                     action=CaseAction.REPORT,
                     reporter_id=reporter.id,
                     user_id=about.id if about is not None else None,
+                    reporter_name=truncate(reporter.display_name, NAME_MAX_LENGTH),
+                    user_name=truncate(about.display_name, NAME_MAX_LENGTH) if about is not None else None,
                     reason=compose_reason(details, message),
                 ),
             )
@@ -729,6 +762,7 @@ class ReportsCog(commands.Cog):
         self._last_report_at[reporter.id] = now
         thread = await self._open_thread(channel, case, reporter)
         if thread is not None:
+            self._tracked_threads[thread.id] = (guild.id, case.case_number)
             try:
                 case = await self.bot.api.update_case(guild.id, case.case_number, ModCaseUpdate(thread_id=thread.id))
             except APIError:
@@ -815,7 +849,12 @@ class ReportsCog(commands.Cog):
             response = await self.bot.api.create_case(
                 guild.id,
                 ModCaseCreate(
-                    action=CaseAction.RESPONSE, user_id=target.id, moderator_id=officer.id, report_number=number
+                    action=CaseAction.RESPONSE,
+                    user_id=target.id,
+                    moderator_id=officer.id,
+                    report_number=number,
+                    user_name=truncate(target.display_name, NAME_MAX_LENGTH),
+                    moderator_name=truncate(officer.display_name, NAME_MAX_LENGTH),
                 ),
             )
         except APIError:
@@ -825,6 +864,7 @@ class ReportsCog(commands.Cog):
         channel = find_text_channel(guild, PANEL_CHANNEL_NAME)
         thread = await self._open_response_thread(channel, response, target, message) if channel is not None else None
         if thread is not None:
+            self._tracked_threads[thread.id] = (guild.id, response.case_number)
             try:
                 response = await self.bot.api.update_case(
                     guild.id, response.case_number, ModCaseUpdate(thread_id=thread.id)
@@ -937,7 +977,11 @@ class ReportsCog(commands.Cog):
             await interaction.followup.send(f"You're already handling report #{number}.", ephemeral=True)
             return
         try:
-            case = await self.bot.api.update_case(interaction.guild.id, number, ModCaseUpdate(moderator_id=clicker.id))
+            case = await self.bot.api.update_case(
+                interaction.guild.id,
+                number,
+                ModCaseUpdate(moderator_id=clicker.id, moderator_name=truncate(clicker.display_name, NAME_MAX_LENGTH)),
+            )
         except APIError:
             await interaction.followup.send("Couldn't claim it right now. Try again in a minute.", ephemeral=True)
             return
@@ -979,7 +1023,11 @@ class ReportsCog(commands.Cog):
             return
         if case.moderator_id is None:
             try:
-                case = await self.bot.api.update_case(guild.id, number, ModCaseUpdate(moderator_id=actor.id))
+                case = await self.bot.api.update_case(
+                    guild.id,
+                    number,
+                    ModCaseUpdate(moderator_id=actor.id, moderator_name=truncate(actor.display_name, NAME_MAX_LENGTH)),
+                )
             except APIError:
                 logger.warning("Couldn't claim report #%s for %s", number, actor.id, exc_info=True)
         line = f"Case #{action_case.case_number}: {action.value} by {actor.mention}"
@@ -1059,7 +1107,13 @@ class ReportsCog(commands.Cog):
             changes = ModCaseUpdate(status="closed", resolution=REPORTER_CLOSED_NOTE)
             closing = f"**{clicker.mention} closed this report.**"
         else:
-            changes = ModCaseUpdate(status="closed", resolution=note, moderator_id=case.moderator_id or clicker.id)
+            moderator_id = case.moderator_id or clicker.id
+            moderator_kwargs = (
+                {}
+                if case.moderator_id is not None
+                else {"moderator_name": truncate(clicker.display_name, NAME_MAX_LENGTH)}
+            )
+            changes = ModCaseUpdate(status="closed", resolution=note, moderator_id=moderator_id, **moderator_kwargs)
             closing = f"**This report is closed.** {note}" if note else "**This report is closed.**"
         try:
             case = await self.bot.api.update_case(guild.id, number, changes)
@@ -1123,25 +1177,132 @@ class ReportsCog(commands.Cog):
                 logger.warning("Couldn't lock the thread for response #%s", case.case_number, exc_info=True)
 
     async def _save_transcript(self, guild: discord.Guild, case: ModCaseSchema, thread: discord.Thread) -> None:
-        """Read the whole thread oldest first (cap 2000) and save it as the case's transcript.
+        """Read the whole thread oldest first (cap 2000) and merge it into the case's saved transcript.
 
-        A failure logs a warning; the caller's close still completes.
+        Uploads every attachment the site doesn't have a copy of yet. A failure logs a warning; the caller's close
+        still completes.
         """
+        self._tracked_threads.pop(thread.id, None)
         try:
-            messages = [
-                CaseTranscriptMessage(
-                    message_id=message.id,
-                    author_id=message.author.id,
-                    author_name=truncate(str(message.author), 100),
-                    content=truncate(message.content or "", TRANSCRIPT_CONTENT_MAX_LENGTH),
-                    attachments=[attachment.url for attachment in message.attachments][:TRANSCRIPT_MAX_ATTACHMENTS],
-                    posted_at=message.created_at,
-                )
-                async for message in thread.history(limit=TRANSCRIPT_MAX_MESSAGES, oldest_first=True)
-            ]
-            await self.bot.api.save_case_transcript(guild.id, case.case_number, CaseTranscript(messages=messages))
+            messages = [message async for message in thread.history(limit=TRANSCRIPT_MAX_MESSAGES, oldest_first=True)]
+            wanted = await self.bot.api.save_case_transcript(
+                guild.id,
+                case.case_number,
+                CaseTranscript(messages=[case_message_in(message) for message in messages]),
+            )
         except discord.HTTPException, APIError:
             logger.warning("Couldn't save the transcript for case #%s", case.case_number, exc_info=True)
+            return
+        await self._upload_wanted_attachments(guild.id, case.case_number, messages, wanted)
+
+    async def _upload_wanted_attachments(
+        self, guild_id: int, case_number: int, messages: list[discord.Message], wanted: CaseAttachmentsWanted
+    ) -> None:
+        """Upload every attachment the site asked for, reading bytes only for ones within the size cap."""
+        if not wanted.wanted:
+            return
+        messages_by_id = {message.id: message for message in messages}
+        for ref in wanted.wanted:
+            message = messages_by_id.get(ref.message_id)
+            if message is None:
+                continue
+            attachment = discord.utils.get(message.attachments, id=ref.attachment_id)
+            if attachment is None or attachment.size > ATTACHMENT_MAX_BYTES:
+                continue
+            try:
+                data = await attachment.read()
+                await self.bot.api.upload_case_message_attachment(
+                    guild_id, case_number, ref.message_id, ref.attachment_id, data, attachment.content_type
+                )
+            except discord.HTTPException, APIError:
+                logger.warning(
+                    "Couldn't upload attachment %s on message %s for case #%s",
+                    ref.attachment_id,
+                    ref.message_id,
+                    case_number,
+                    exc_info=True,
+                )
+
+    # --- Live transcript capture ------------------------------------------------------------------------------
+
+    async def _record_message(
+        self, guild_id: int, case_number: int, message: discord.Message, *, edited_at: datetime | None = None
+    ) -> None:
+        """PUT one message to its case's live transcript, then upload any attachment the site wants. Never raises."""
+        try:
+            wanted = await self.bot.api.upsert_case_message(
+                guild_id, case_number, message.id, case_message_in(message, edited_at=edited_at)
+            )
+        except APIError:
+            logger.warning("Couldn't record message %s for case #%s", message.id, case_number, exc_info=True)
+            return
+        await self._upload_wanted_attachments(guild_id, case_number, [message], wanted)
+
+    async def _forget_message(self, guild_id: int, case_number: int, message_id: int) -> None:
+        """Mark a thread message deleted; a 404 (it was never recorded) is fine, anything else is just logged."""
+        try:
+            await self.bot.api.delete_case_message(guild_id, case_number, message_id)
+        except NotFoundError:
+            pass
+        except APIError:
+            logger.warning(
+                "Couldn't record the deletion of message %s for case #%s", message_id, case_number, exc_info=True
+            )
+
+    async def _fetch_tracked_message(self, channel_id: int, message_id: int) -> discord.Message | None:
+        """Re-fetch an edited message that wasn't in the gateway cache."""
+        channel = self.bot.get_channel(channel_id)
+        if not isinstance(channel, discord.Thread):
+            return None
+        try:
+            return await channel.fetch_message(message_id)
+        except discord.HTTPException:
+            return None
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        """Record every message posted in a tracked report/response thread, including the bot's own."""
+        tracked = self._tracked_threads.get(message.channel.id)
+        if tracked is None:
+            return
+        guild_id, case_number = tracked
+        await self._record_message(guild_id, case_number, message)
+
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        """Record an edited message in a tracked thread, with its new ``edited_at``."""
+        tracked = self._tracked_threads.get(payload.channel_id)
+        if tracked is None:
+            return
+        message = payload.cached_message or await self._fetch_tracked_message(payload.channel_id, payload.message_id)
+        if message is None:
+            return
+        guild_id, case_number = tracked
+        edited_at = message.edited_at or discord.utils.utcnow()
+        await self._record_message(guild_id, case_number, message, edited_at=edited_at)
+
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        """Record a deleted message's last known text if cached, then mark it deleted in a tracked thread."""
+        tracked = self._tracked_threads.get(payload.channel_id)
+        if tracked is None:
+            return
+        guild_id, case_number = tracked
+        if payload.cached_message is not None:
+            await self._record_message(guild_id, case_number, payload.cached_message)
+        await self._forget_message(guild_id, case_number, payload.message_id)
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        """:meth:`on_raw_message_delete`, for every message in one bulk delete."""
+        tracked = self._tracked_threads.get(payload.channel_id)
+        if tracked is None:
+            return
+        guild_id, case_number = tracked
+        for message in payload.cached_messages:
+            await self._record_message(guild_id, case_number, message)
+        for message_id in payload.message_ids:
+            await self._forget_message(guild_id, case_number, message_id)
 
     # --- Idle report/response threads -------------------------------------------------------------------------
 
@@ -1379,6 +1540,7 @@ class ReportsCog(commands.Cog):
         me = self.bot.user
         if guild is None or me is None:
             return
+        await self._refresh_tracked_threads(guild.id)
         channel = find_text_channel(guild, PANEL_CHANNEL_NAME)
         if channel is None:
             return
@@ -1399,6 +1561,24 @@ class ReportsCog(commands.Cog):
     @_sync_loop.before_loop
     async def _before_sync_loop(self) -> None:
         await self.bot.wait_until_ready()
+
+    async def _refresh_tracked_threads(self, guild_id: int) -> None:
+        """Rebuild the open report/response thread set from the API's case list, newest cases first."""
+        tracked: dict[int, tuple[int, int]] = {}
+        offset = 0
+        while True:
+            try:
+                page = await self.bot.api.list_cases(guild_id, limit=IDLE_CASE_PAGE_SIZE, offset=offset)
+            except APIError:
+                logger.warning("Couldn't refresh tracked report/response threads in guild %s", guild_id, exc_info=True)
+                return
+            for case in page:
+                if case.action in THREAD_CASE_ACTIONS and case.status == "open" and case.thread_id is not None:
+                    tracked[case.thread_id] = (guild_id, case.case_number)
+            if len(page) < IDLE_CASE_PAGE_SIZE:
+                break
+            offset += IDLE_CASE_PAGE_SIZE
+        self._tracked_threads = tracked
 
 
 async def setup(bot: SideQuestBot) -> None:

@@ -22,6 +22,7 @@ from sidequest_common.schemas import (
     BadgeSyncReport,
     BeastFamilySchema,
     BeastSchema,
+    CaseTranscript,
     ConfirmByDiscordRequest,
     CouncilLogEntry,
     CouncilLogKind,
@@ -46,6 +47,11 @@ from sidequest_common.schemas import (
     GuildCrafters,
     GuildRoleIn,
     GuildRolesReplace,
+    IncidentCaseLink,
+    IncidentCreate,
+    IncidentPostAck,
+    IncidentSchema,
+    IncidentUpdate,
     LeaderboardPage,
     LevelRoleSchema,
     LevelRoleUpsert,
@@ -99,6 +105,7 @@ API_KEY_HEADER = "X-API-Key"
 
 _LEVEL_ROLES = TypeAdapter(list[LevelRoleSchema])
 _CASES = TypeAdapter(list[ModCaseSchema])
+_INCIDENTS = TypeAdapter(list[IncidentSchema])
 _ROLE_MENUS = TypeAdapter(list[RoleMenuSchema])
 _EVENTS = TypeAdapter(list[EventSummary])
 _MEMBER_LINKS = TypeAdapter(list[MemberLink])
@@ -783,6 +790,62 @@ class SideQuestAPI:
             "PATCH", f"{self._guild(guild_id)}/cases/{case_number}", body=changes, exclude_unset=True
         )
         return _parse(ModCaseSchema.model_validate, data)
+
+    async def save_case_transcript(self, guild_id: int, case_number: int, transcript: CaseTranscript) -> None:
+        """Replace a report or response case's saved transcript. Report/response cases only (400 otherwise)."""
+        await self._request("PUT", f"{self._guild(guild_id)}/cases/{case_number}/transcript", body=transcript)
+
+    # --- Incidents
+
+    async def create_incident(self, guild_id: int, incident: IncidentCreate) -> IncidentSchema:
+        """Group cases into a new incident; the API assigns the incident number. 404 if a case number is unknown."""
+        data = await self._request("POST", f"{self._guild(guild_id)}/incidents", body=incident)
+        return _parse(IncidentSchema.model_validate, data)
+
+    async def list_incidents(
+        self, guild_id: int, *, status: Literal["open", "closed"] | None = None, limit: int = 25, offset: int = 0
+    ) -> list[IncidentSchema]:
+        """Incidents newest first, optionally only ``open`` or ``closed``."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if status is not None:
+            params["status"] = status
+        data = await self._request("GET", f"{self._guild(guild_id)}/incidents", params=params)
+        return _parse(_INCIDENTS.validate_python, data)
+
+    async def get_incident(self, guild_id: int, incident_number: int) -> IncidentSchema:
+        """One incident with every case in it, oldest first. Raises NotFoundError if missing."""
+        data = await self._request("GET", f"{self._guild(guild_id)}/incidents/{incident_number}")
+        return _parse(IncidentSchema.model_validate, data)
+
+    async def update_incident(self, guild_id: int, incident_number: int, changes: IncidentUpdate) -> IncidentSchema:
+        """Edit an incident's title, status or notes. Only set fields go."""
+        data = await self._request(
+            "PATCH", f"{self._guild(guild_id)}/incidents/{incident_number}", body=changes, exclude_unset=True
+        )
+        return _parse(IncidentSchema.model_validate, data)
+
+    async def link_incident_case(self, guild_id: int, incident_number: int, case_number: int) -> IncidentSchema:
+        """Add a case, and every case linked to it, to an incident; idempotent if it's already in this incident."""
+        data = await self._request(
+            "POST",
+            f"{self._guild(guild_id)}/incidents/{incident_number}/cases",
+            body=IncidentCaseLink(case_number=case_number),
+        )
+        return _parse(IncidentSchema.model_validate, data)
+
+    async def unlink_incident_case(self, guild_id: int, incident_number: int, case_number: int) -> IncidentSchema:
+        """Remove just one case from an incident. Raises NotFoundError if it isn't in it."""
+        data = await self._request("DELETE", f"{self._guild(guild_id)}/incidents/{incident_number}/cases/{case_number}")
+        return _parse(IncidentSchema.model_validate, data)
+
+    async def stale_incident_posts(self, guild_id: int) -> list[IncidentSchema]:
+        """Incidents whose ``#moderator-only`` post needs posting or editing."""
+        data = await self._request("GET", f"{self._guild(guild_id)}/incidents/stale-posts")
+        return _parse(_INCIDENTS.validate_python, data)
+
+    async def ack_incident_post(self, guild_id: int, incident_number: int, ack: IncidentPostAck) -> None:
+        """Record where the bot posted or edited an incident's post, and clear its stale flag."""
+        await self._request("POST", f"{self._guild(guild_id)}/incidents/{incident_number}/post", body=ack)
 
     # --- Role menus
 

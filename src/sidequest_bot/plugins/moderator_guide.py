@@ -39,13 +39,36 @@ _DESCRIPTION: Final = (
 
 _REPORTS: Final = (
     "Anyone can report privately: the **Make a report** button pinned in {panel}, `/report`, or right-click a "
-    "message, then Apps, **Report message**. Each report opens a private thread under {panel} that only the "
-    "reporter and the Quest Masters and Quest Guides can see; talk with the reporter there. Its alert lands here "
-    "with buttons:\n"
+    "message or a member, then Apps, **Report message** or **Report member**. Each report opens a private thread "
+    "under {panel} that only the reporter and the Quest Masters and Quest Guides can see; talk with the reporter "
+    "there. Its alert lands here with buttons:\n"
     "**Claim**: you're handling it.\n"
     "**Warn**, **Timeout**, **Kick**, **Ban**: acts on the member it's about, as its own case linked to the report.\n"
+    "**Ask for their side**: opens a new private thread with just the named member and the officers, under "
+    "{panel}. They never see the report, the reporter, or that thread. `/askside member report` does the same for "
+    "anyone, such as a witness.\n"
+    "**Incident**: groups this report into a new or existing incident (see below).\n"
     "**Close**: your closing note goes to the reporter in the thread, which is then locked. The reporter can close "
     "it too, with **Close report** in the thread."
+)
+
+_INCIDENTS: Final = (
+    "Related cases, such as a report, the member's side, and any action taken, can share one numbered incident so "
+    "officers see the whole story in one place. Click **Incident** on a report's alert, or use `/incident new "
+    "title cases`, `add`, `remove`, `show`, `close` and `reopen`. Each incident keeps its own post here, listing "
+    "every case oldest first, and shows with its cases and saved transcripts on the [Officers page]({url}), "
+    "Moderation tab."
+)
+
+_TRANSCRIPTS: Final = (
+    "Closing a report or a response thread, by anyone, saves everything said in it as a transcript. Officers can "
+    "read it on the [Officers page]({url}); nobody else can."
+)
+
+_IDLE_THREADS: Final = (
+    "Two days with no new messages in a report or response thread and the bot asks, right there, whether it should "
+    "stay open or close; the reporter (for a report) or any officer can answer. Left unanswered for a day, it "
+    "closes itself with a note saying so."
 )
 
 _COMMANDS: Final = (
@@ -98,16 +121,16 @@ def _web_settings() -> WebSettings:
 def build_guide_embed(*, log_channel_id: int | None, panel_mention: str, base_url: str) -> discord.Embed:
     """The guide, naming the configured log channel and the report panel's channel, and linking the Moderation tab."""
     log = f"<#{log_channel_id}>" if log_channel_id is not None else "the server log (none set yet: `/logging channel`)"
+    url = f"{base_url.rstrip('/')}/officers/#moderation"
     embed = make_embed(GUIDE_TITLE, _DESCRIPTION, color=Colors.PURPLE, timestamp=False)
     embed.add_field(name="Reports from members", value=_REPORTS.format(panel=panel_mention), inline=False)
+    embed.add_field(name="Incidents", value=_INCIDENTS.format(url=url), inline=False)
     embed.add_field(name="Acting without a report", value=_COMMANDS, inline=False)
     embed.add_field(name="What happens when you act", value=_WHAT_HAPPENS.format(log=log), inline=False)
     embed.add_field(name="Talking with the member", value=_TALKING, inline=False)
-    embed.add_field(
-        name="Reviewing cases",
-        value=_REVIEWING.format(url=f"{base_url.rstrip('/')}/officers/#moderation"),
-        inline=False,
-    )
+    embed.add_field(name="Transcripts", value=_TRANSCRIPTS.format(url=url), inline=False)
+    embed.add_field(name="Idle threads", value=_IDLE_THREADS, inline=False)
+    embed.add_field(name="Reviewing cases", value=_REVIEWING.format(url=url), inline=False)
     embed.add_field(name="Use the commands, not Discord's menus", value=_MENUS.format(log=log), inline=False)
     return embed
 

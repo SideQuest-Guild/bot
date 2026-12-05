@@ -99,15 +99,29 @@ lives there.
   keeps it read-only, and edits its own posts every ten minutes to stay in step with the guild config and badge
   list without ever reposting unchanged content.
 - **Reports.** Anyone can report something privately to the officers: the **Make a report** button pinned in
-  `#rules`, `/report [member]`, or right-click a message, then Apps, **Report message**. The form asks who it's
-  about (optional) and what happened. Each report becomes a numbered case and gets a private thread under `#rules`
-  that only the reporter and the Quest Masters and Quest Guides can see. One report per member every five minutes;
-  more goes in the thread. Every ten minutes the bot keeps `#rules` letting people post in threads they're added to,
-  while nobody can start a thread there.
+  `#rules`, `/report [member]`, or right-click a message or a member, then Apps, **Report message** or **Report
+  member**. The form asks who it's about (optional) and what happened. Each report becomes a numbered case and gets
+  a private thread under `#rules` that only the reporter and the Quest Masters and Quest Guides can see. One report
+  per member every five minutes; more goes in the thread. Every ten minutes the bot keeps `#rules` letting people
+  post in threads they're added to, while nobody can start a thread there.
 - **Report alerts.** Each report posts an alert in `#moderator-only` with **Claim**, **Close**, **Warn**,
-  **Timeout**, **Kick** and **Ban** buttons, for Quest Masters and Quest Guides only. An action from a report is its
-  own case, linked to the report, and listed on the alert. **Close** posts an optional closing note to the reporter,
-  then locks the thread. The reporter can close their own report with **Close report** in the thread.
+  **Timeout**, **Kick**, **Ban**, **Ask for their side** and **Incident** buttons, for Quest Masters and Quest
+  Guides only. An action from a report is its own case, linked to the report, and listed on the alert. **Close**
+  posts an optional closing note to the reporter, then locks the thread. The reporter can close their own report
+  with **Close report** in the thread.
+- **Ask for their side.** An officer presses **Ask for their side** on a report's alert, or runs `/askside member
+  report`, writes a message, and the bot opens a new private thread under `#rules` with just that member and the
+  Quest Masters and Quest Guides. The member never sees the report, who reported them, or the report's own thread;
+  the reporter never sees this one. **Close** there is for officers only; closing it locks the thread.
+- **Incidents.** Related cases, such as a report, the member's side and any action taken, can share one numbered
+  incident so officers see the whole story together. Press **Incident** on a report's alert, or use `/incident new`,
+  `add`, `remove`, `show`, `close` and `reopen`. Each incident keeps one post in `#moderator-only`, listing every
+  case oldest first and kept current, and shows on the website's Officers page with its saved transcripts.
+- **Transcripts.** Closing a report or a response thread, by anyone, saves everything said in it to the case, for
+  officers to read on the website; nobody else can.
+- **Idle threads.** Two days with no new messages in a report or response thread, and the bot asks right there
+  whether it should stay open or close, with **Close** and **Keep open** buttons; the reporter (for a report) or
+  any officer can answer. Left unanswered for a day, it closes itself with a note saying so.
 - **Moderator guide.** `#moderator-only` has a pinned post explaining moderation cases: how reports work, which
   commands and automod open a case, what the bot does when you act, how to review cases with `/cases`, `/case` and
   `/reason` or on the website, and why Discord's own menus skip the case book. The bot checks it every hour and edits
@@ -193,6 +207,8 @@ Server Settings, Integrations. Settings are saved in the API and apply at once.
 | `/kick` | Kick Members | As above. |
 | `/ban`, `/unban` | Ban Members | As above. |
 | `/cases [member]`, `/case <n>`, `/reason <n> <text>` | Timeout Members | Look up or explain past cases. |
+| `/askside member report` | Timeout Members | Privately asks `member` for their side of `report`, in a new thread only they and the officers see. |
+| `/incident new`, `add`, `remove`, `show`, `close`, `reopen` | Timeout Members | Groups related cases into a numbered incident with its own post and site view. |
 | `/automod ...` | Manage Server | Deletes invite links, and times people out for mention spam or floods. |
 
 Nobody can moderate the server owner, the bot, themselves, or someone whose top role is at or above their own.

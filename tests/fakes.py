@@ -65,6 +65,7 @@ async def _channel_send(channel: MagicMock, content: str | None = None, **kwargs
     embeds = kwargs.get("embeds") or ([kwargs["embed"]] if kwargs.get("embed") else [])
     message = MagicMock(spec=discord.Message)
     message.id = next(_ids)
+    message.created_at = discord.utils.utcnow()
     message.author = _bot_author()
     message.channel = channel
     message.content = content
@@ -126,6 +127,7 @@ async def _create_thread(channel: MagicMock, *, name: str, **kwargs: Any) -> Mag
     """A thread under ``channel``, listed in ``guild.threads``; ``member_ids`` records who was added."""
     thread = MagicMock(spec=discord.Thread)
     thread.id = next(_ids)
+    thread.created_at = discord.utils.utcnow()
     thread.name = name
     thread.mention = f"<#{thread.id}>"
     thread.messages: list[MagicMock] = []

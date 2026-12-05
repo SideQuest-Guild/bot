@@ -144,6 +144,13 @@
       "column": 15,
       "path": "src/sidequest_bot/plugins/group_finder.py",
       "name": "bad-override",
+      "concise_description": "Class member `ActivityModal.on_submit` overrides parent class `Modal` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/group_finder.py",
+      "name": "bad-override",
       "concise_description": "Class member `CapModal.on_submit` overrides parent class `Modal` in an inconsistent manner",
       "severity": "error"
     },
@@ -159,6 +166,20 @@
       "path": "src/sidequest_bot/plugins/guest_welcome.py",
       "name": "bad-override",
       "concise_description": "Class member `GuestWelcomeButton.callback` overrides parent class `DynamicItem` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/incidents.py",
+      "name": "bad-override",
+      "concise_description": "Class member `IncidentModal.on_submit` overrides parent class `Modal` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/incidents.py",
+      "name": "bad-override",
+      "concise_description": "Class member `IncidentButton.callback` overrides parent class `DynamicItem` in an inconsistent manner",
       "severity": "error"
     },
     {
@@ -207,6 +228,20 @@
       "column": 15,
       "path": "src/sidequest_bot/plugins/reports.py",
       "name": "bad-override",
+      "concise_description": "Class member `AskSideModal.on_submit` overrides parent class `Modal` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/reports.py",
+      "name": "bad-override",
+      "concise_description": "Class member `CloseResponseModal.on_submit` overrides parent class `Modal` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/reports.py",
+      "name": "bad-override",
       "concise_description": "Class member `MakeReportButton.callback` overrides parent class `DynamicItem` in an inconsistent manner",
       "severity": "error"
     },
@@ -215,6 +250,27 @@
       "path": "src/sidequest_bot/plugins/reports.py",
       "name": "bad-override",
       "concise_description": "Class member `ReportActionButton.callback` overrides parent class `DynamicItem` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/reports.py",
+      "name": "bad-override",
+      "concise_description": "Class member `ThreadCloseButton.callback` overrides parent class `DynamicItem` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/reports.py",
+      "name": "bad-override",
+      "concise_description": "Class member `AskSideButton.callback` overrides parent class `DynamicItem` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "src/sidequest_bot/plugins/reports.py",
+      "name": "bad-override",
+      "concise_description": "Class member `ResponseCloseButton.callback` overrides parent class `DynamicItem` in an inconsistent manner",
       "severity": "error"
     },
     {

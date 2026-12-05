@@ -1,21 +1,32 @@
 """Member reports: filing one opens a private thread and an alert; officers claim, act and close from the alert."""
 
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from sidequest_bot.api_client import SideQuestAPI  # pytest resolves fixture annotations at runtime
 from sidequest_bot.plugins import reports
 from sidequest_bot.plugins.moderation import ModerationCog
 from sidequest_bot.plugins.reports import (
+    AUTO_CLOSE_AFTER_PROMPT,
+    IDLE_PROMPT_AFTER,
+    IDLE_PROMPT_TITLE,
     MAKE_REPORT_CUSTOM_ID,
     PANEL_TITLE,
+    AskSideButton,
     CloseReportModal,
+    IdlePromptButton,
     ReportActionButton,
     ReportsCog,
+    ResponseCloseButton,
+    report_member,
 )
+from sidequest_common.models import ModCase, ModCaseMessage
 from sidequest_common.schemas import CaseAction
 from sidequest_common.settings import WebSettings
 from tests import fakes
@@ -167,7 +178,7 @@ class TestHandling:
         assert "We spoke to them." in thread.messages[-1].content
         assert thread.archived
         assert thread.locked
-        assert list(_buttons(alert)) == ["Open thread"]
+        assert list(_buttons(alert)) == ["Open thread", "Incident"]
 
     async def test_a_warning_from_a_report_is_its_own_linked_case_and_claims_the_report(
         self, guild: Mock, api: SideQuestAPI
@@ -224,7 +235,7 @@ class TestThreadCloseButton:
         assert thread.locked
         assert first_post.view.children == []
         assert first_post.embeds[0].title == f"Report #{report.case_number}"
-        assert list(_buttons(_alert(guild))) == ["Open thread"]
+        assert list(_buttons(_alert(guild))) == ["Open thread", "Incident"]
         interaction.response.send_modal.assert_not_called()
 
     async def test_an_officer_gets_the_closing_note_form_and_anyone_else_is_turned_away(
@@ -278,3 +289,335 @@ class TestPanel:
 
         rules.set_permissions.assert_not_called()
         assert len(rules.messages) == 1
+
+
+async def _transcript_contents(database_url: str, case_number: int) -> list[str]:
+    engine = create_async_engine(database_url)
+    async with engine.connect() as conn:
+        case_id = (await conn.execute(select(ModCase.id).where(ModCase.case_number == case_number))).scalar_one()
+        rows = await conn.execute(select(ModCaseMessage.content).where(ModCaseMessage.case_id == case_id))
+        contents = list(rows.scalars().all())
+    await engine.dispose()
+    return contents
+
+
+class TestAskForSide:
+    async def test_opens_a_private_thread_with_the_member_and_handlers_but_not_the_reporter(
+        self, guild: Mock, api: SideQuestAPI
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        alert = _alert(guild)
+        lyra = named(guild.members, "lyra")
+        interaction = _interaction(guild, lyra, cog, message=alert)
+
+        await cog.ask_for_side(interaction, report.case_number, "Tell us what happened.", member_id=None)
+
+        response, _ = await api.list_cases(GUILD_ID)  # newest first
+        assert (response.action, response.user_id, response.moderator_id, response.report_number, response.status) == (
+            CaseAction.RESPONSE,
+            206,
+            lyra.id,
+            report.case_number,
+            "open",
+        )
+        (report_thread, response_thread) = guild.threads
+        stranger = named(guild.members, "stranger")
+        alex = named(guild.members, "alex")
+        assert response_thread.name == f"Your side · {stranger.display_name}"
+        assert sorted(response_thread.member_ids) == [201, 202, 203, 206]
+        assert alex.id not in response_thread.member_ids
+        assert response.thread_id == response_thread.id
+        assert response_thread.messages[0].embeds[0].description == "Tell us what happened."
+        assert alex.id in report_thread.member_ids
+        assert stranger.id not in report_thread.member_ids
+        actions = next(field.value for field in alert.embeds[0].fields if field.name == "Actions")
+        assert f"asked {stranger.mention} for their side by {lyra.mention}" in actions
+        assert response_thread.mention in interaction.followup.send.await_args.args[0]
+
+    async def test_an_already_open_response_for_the_same_member_and_report_is_reused(
+        self, guild: Mock, api: SideQuestAPI
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        lyra = named(guild.members, "lyra")
+        first = _interaction(guild, lyra, cog, message=_alert(guild))
+        await cog.ask_for_side(first, report.case_number, "Tell us what happened.", member_id=None)
+        second = _interaction(guild, lyra, cog, message=_alert(guild))
+
+        await cog.ask_for_side(second, report.case_number, "Tell us again.", member_id=None)
+
+        assert len(await api.list_cases(GUILD_ID)) == 2
+        assert len(guild.threads) == 2
+        assert "Already asked" in second.followup.send.await_args.args[0]
+
+    async def test_askside_can_ask_about_anyone_even_when_the_report_names_no_one(
+        self, guild: Mock, api: SideQuestAPI
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about=None)
+        (report,) = await api.list_cases(GUILD_ID)
+        wanderer = named(guild.members, "wanderer")
+        interaction = _interaction(guild, named(guild.members, "lyra"), cog)
+
+        await cog.ask_for_side(interaction, report.case_number, "What happened?", member_id=wanderer.id)
+
+        response, _ = await api.list_cases(GUILD_ID)
+        assert response.user_id == wanderer.id
+
+
+class TestAskSideButtonHandlerOnly:
+    async def test_only_handlers_can_use_the_ask_for_their_side_button(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        interaction = _interaction(guild, named(guild.members, "wanderer"), cog, message=_alert(guild))
+
+        await AskSideButton(report.case_number).callback(interaction)
+
+        assert "Only Quest Masters and Quest Guides" in interaction.response.send_message.await_args.args[0]
+        assert len(await api.list_cases(GUILD_ID)) == 1
+
+
+class TestResponseClose:
+    @staticmethod
+    async def _open_response(cog: ReportsCog, guild: Mock, api: SideQuestAPI) -> object:
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        interaction = _interaction(guild, named(guild.members, "lyra"), cog, message=_alert(guild))
+        await cog.ask_for_side(interaction, report.case_number, "Tell us.", member_id=None)
+        response, _ = await api.list_cases(GUILD_ID)
+        return response
+
+    async def test_only_handlers_can_close_a_response_and_the_member_cant(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        response = await self._open_response(cog, guild, api)
+        (_, response_thread) = guild.threads
+        stranger = named(guild.members, "stranger")
+        interaction = _interaction(guild, stranger, cog, message=response_thread.messages[0])
+
+        await ResponseCloseButton(response.case_number).callback(interaction)
+
+        assert "Only Quest Masters and Quest Guides" in interaction.response.send_message.await_args.args[0]
+        assert (await api.get_case(GUILD_ID, response.case_number)).status == "open"
+
+    async def test_a_handler_closes_it_locks_the_thread_and_saves_the_transcript(
+        self, guild: Mock, api: SideQuestAPI, database_url: str
+    ) -> None:
+        cog = _make_cog(guild, api)
+        response = await self._open_response(cog, guild, api)
+        (_, response_thread) = guild.threads
+        coffee = named(guild.members, "coffee")
+        interaction = _interaction(guild, coffee, cog, message=response_thread.messages[0])
+
+        await cog.close_response(interaction, response.case_number, "All good.")
+
+        closed = await api.get_case(GUILD_ID, response.case_number)
+        assert (closed.status, closed.resolution) == ("closed", "All good.")
+        assert response_thread.locked
+        assert response_thread.archived
+        contents = await _transcript_contents(database_url, response.case_number)
+        assert any("All good." in content for content in contents)
+
+
+class TestReportClosingSavesTranscript:
+    async def test_closing_a_report_saves_its_thread_as_a_transcript(
+        self, guild: Mock, api: SideQuestAPI, database_url: str
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger", details="Spammed my DMs.")
+        (report,) = await api.list_cases(GUILD_ID)
+        lyra = named(guild.members, "lyra")
+
+        await cog.close_report(_interaction(guild, lyra, cog, message=_alert(guild)), report.case_number, "Handled.")
+
+        contents = await _transcript_contents(database_url, report.case_number)
+        assert any("Handled." in content for content in contents)
+
+
+class TestReportMemberContextMenu:
+    async def test_opens_the_report_modal_with_the_member_preset(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        stranger = named(guild.members, "stranger")
+        interaction = _interaction(guild, named(guild.members, "alex"), cog)
+
+        await report_member.callback(interaction, stranger)
+
+        modal = interaction.response.send_modal.await_args.args[0]
+        assert modal.about is stranger
+        assert modal.reported_message is None
+
+    async def test_cant_report_yourself(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        alex = named(guild.members, "alex")
+        interaction = _interaction(guild, alex, cog)
+
+        await report_member.callback(interaction, alex)
+
+        assert "yourself" in interaction.response.send_message.await_args.args[0]
+        interaction.response.send_modal.assert_not_called()
+
+    async def test_cant_report_a_bot(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        bot_member = make_member(999, "game-master-bot", [guild.roles[0]])
+        bot_member.bot = True
+        interaction = _interaction(guild, named(guild.members, "alex"), cog)
+
+        await report_member.callback(interaction, bot_member)
+
+        assert "bot" in interaction.response.send_message.await_args.args[0]
+        interaction.response.send_modal.assert_not_called()
+
+
+def _age(message: Mock, delta: timedelta) -> None:
+    message.created_at = discord.utils.utcnow() - delta
+
+
+class TestIdleThreads:
+    @pytest.fixture(autouse=True)
+    def _patch_web_settings(self, guild: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(reports, "_web_settings", lambda: WebSettings(_env_file=None, GUILD_ID=guild.id))
+
+    async def test_prompt_posted_once_after_two_idle_days_and_not_before(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (thread,) = guild.threads
+        _age(thread.messages[-1], IDLE_PROMPT_AFTER - timedelta(hours=1))
+
+        await cog._idle_loop.coro(cog)
+
+        assert len(thread.messages) == 1
+
+        _age(thread.messages[-1], IDLE_PROMPT_AFTER + timedelta(minutes=1))
+
+        await cog._idle_loop.coro(cog)
+
+        assert len(thread.messages) == 2
+        assert thread.messages[-1].embeds[0].title == IDLE_PROMPT_TITLE
+
+    async def test_the_prompt_isnt_reposted_on_the_next_tick(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (thread,) = guild.threads
+        _age(thread.messages[-1], IDLE_PROMPT_AFTER + timedelta(minutes=1))
+        await cog._idle_loop.coro(cog)
+        assert len(thread.messages) == 2
+
+        await cog._idle_loop.coro(cog)
+
+        assert len(thread.messages) == 2
+
+    async def test_auto_closes_24_hours_after_the_prompt_and_saves_a_transcript(
+        self, guild: Mock, api: SideQuestAPI, database_url: str
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        (thread,) = guild.threads
+        _age(thread.messages[-1], IDLE_PROMPT_AFTER + timedelta(minutes=1))
+        await cog._idle_loop.coro(cog)
+        _age(thread.messages[-1], AUTO_CLOSE_AFTER_PROMPT + timedelta(minutes=1))
+
+        await cog._idle_loop.coro(cog)
+
+        closed = await api.get_case(GUILD_ID, report.case_number)
+        assert closed.status == "closed"
+        assert "3 days" in closed.resolution
+        assert thread.locked
+        assert thread.archived
+        contents = await _transcript_contents(database_url, report.case_number)
+        assert contents
+
+    async def test_keep_open_removes_the_prompt_and_resets(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        (thread,) = guild.threads
+        _age(thread.messages[-1], IDLE_PROMPT_AFTER + timedelta(minutes=1))
+        await cog._idle_loop.coro(cog)
+        prompt = thread.messages[-1]
+        lyra = named(guild.members, "lyra")
+        interaction = _interaction(guild, lyra, cog, message=prompt)
+
+        await cog.handle_idle_prompt(interaction, report.case_number, "keep", lyra)
+
+        assert prompt not in thread.messages
+        assert f"{lyra.mention} kept this open." in thread.messages[-1].content
+        assert (await api.get_case(GUILD_ID, report.case_number)).status == "open"
+
+    async def test_a_new_message_after_the_prompt_prevents_auto_close(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        (thread,) = guild.threads
+        _age(thread.messages[-1], IDLE_PROMPT_AFTER + timedelta(minutes=1))
+        await cog._idle_loop.coro(cog)
+        reply = Mock(spec=discord.Message)
+        reply.author = named(guild.members, "alex")
+        reply.embeds = []
+        reply.created_at = discord.utils.utcnow()
+        reply.content = "Still waiting to hear back."
+        thread.messages.append(reply)
+
+        await cog._idle_loop.coro(cog)
+
+        assert (await api.get_case(GUILD_ID, report.case_number)).status == "open"
+        assert thread.messages[-1] is reply
+
+    async def test_only_the_reporter_or_a_handler_can_use_a_reports_idle_buttons(
+        self, guild: Mock, api: SideQuestAPI
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        (thread,) = guild.threads
+        _age(thread.messages[-1], IDLE_PROMPT_AFTER + timedelta(minutes=1))
+        await cog._idle_loop.coro(cog)
+        prompt = thread.messages[-1]
+        wanderer = named(guild.members, "wanderer")
+        interaction = _interaction(guild, wanderer, cog, message=prompt)
+
+        await IdlePromptButton(report.case_number, "close").callback(interaction)
+
+        message = interaction.response.send_message.await_args.args[0]
+        assert "Only the person who made this report or the officers" in message
+        assert (await api.get_case(GUILD_ID, report.case_number)).status == "open"
+
+    async def test_only_handlers_can_use_a_responses_idle_buttons(self, guild: Mock, api: SideQuestAPI) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        lyra = named(guild.members, "lyra")
+        ask_interaction = _interaction(guild, lyra, cog, message=_alert(guild))
+        await cog.ask_for_side(ask_interaction, report.case_number, "Tell us.", member_id=None)
+        response, _ = await api.list_cases(GUILD_ID)
+        (_, response_thread) = guild.threads
+        _age(response_thread.messages[-1], IDLE_PROMPT_AFTER + timedelta(minutes=1))
+        await cog._idle_loop.coro(cog)
+        prompt = response_thread.messages[-1]
+        stranger = named(guild.members, "stranger")
+        interaction = _interaction(guild, stranger, cog, message=prompt)
+
+        await cog.handle_idle_prompt(interaction, response.case_number, "close", stranger)
+
+        assert "Only Quest Masters and Quest Guides" in interaction.response.send_message.await_args.args[0]
+        assert (await api.get_case(GUILD_ID, response.case_number)).status == "open"
+
+    async def test_the_close_button_opens_the_closing_note_modal_for_an_officer(
+        self, guild: Mock, api: SideQuestAPI
+    ) -> None:
+        cog = _make_cog(guild, api)
+        await _file(cog, guild, reporter="alex", about="stranger")
+        (report,) = await api.list_cases(GUILD_ID)
+        (thread,) = guild.threads
+        _age(thread.messages[-1], IDLE_PROMPT_AFTER + timedelta(minutes=1))
+        await cog._idle_loop.coro(cog)
+        prompt = thread.messages[-1]
+        coffee = named(guild.members, "coffee")
+        interaction = _interaction(guild, coffee, cog, message=prompt)
+
+        await cog.handle_idle_prompt(interaction, report.case_number, "close", coffee)
+
+        assert isinstance(interaction.response.send_modal.await_args.args[0], CloseReportModal)

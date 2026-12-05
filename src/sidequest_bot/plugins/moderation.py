@@ -10,7 +10,7 @@ import contextlib
 import logging
 import re
 from datetime import timedelta
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Final, cast
 
 import discord
 from discord import app_commands
@@ -47,6 +47,10 @@ _ACTION_PAST_TENSE = {
     CaseAction.BAN: "banned",
     CaseAction.UNBAN: "unbanned",
 }
+
+ALERT_CHANNEL_NAME: Final = "moderator-only"
+HANDLER_ROLE_NAMES: Final = ("Quest Master", "Quest Guide")
+"""Roles that see every report thread and may use the alert's buttons."""
 
 
 # --- Pure helpers (unit tested directly) -----------------------------------------------------------------------
@@ -143,6 +147,31 @@ async def resolve_target_member(guild: discord.Guild, user_id: int) -> discord.M
         return await guild.fetch_member(user_id)
     except discord.NotFound:
         return None
+
+
+def is_handler(member: discord.Member) -> bool:
+    """Whether ``member`` holds a role that handles reports."""
+    names = {name.casefold() for name in HANDLER_ROLE_NAMES}
+    return any(role.name.casefold() in names for role in member.roles)
+
+
+def report_handlers(guild: discord.Guild) -> list[discord.Member]:
+    """Every human holding a handler role, each once."""
+    names = {name.casefold() for name in HANDLER_ROLE_NAMES}
+    found: dict[int, discord.Member] = {}
+    for role in guild.roles:
+        if role.name.casefold() in names:
+            for member in role.members:
+                if not member.bot:
+                    found[member.id] = member
+    return list(found.values())
+
+
+def thread_url(case: ModCaseSchema) -> str | None:
+    """A link to a report or response's thread, if it has one."""
+    if case.thread_id is None:
+        return None
+    return f"https://discord.com/channels/{case.guild_id}/{case.thread_id}"
 
 
 # --- Embed builders ----------------------------------------------------------------------------------------------

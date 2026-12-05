@@ -37,8 +37,8 @@ dev = [
 ]
 
 [tool.uv.sources]
-sidequest-common = { git = "https://github.com/SideQuest-Guild/website", rev = "89aac43c3ca0c9d4bd5680fabf2fe604e4bd7d49", subdirectory = "packages/sidequest-common" }
-sidequest-api = { git = "https://github.com/SideQuest-Guild/website", rev = "89aac43c3ca0c9d4bd5680fabf2fe604e4bd7d49", subdirectory = "api" }
+sidequest-common = { git = "https://github.com/SideQuest-Guild/website", rev = "1f8de9a169a621bcdcb180696f092ab80de50783", subdirectory = "packages/sidequest-common" }
+sidequest-api = { git = "https://github.com/SideQuest-Guild/website", rev = "1f8de9a169a621bcdcb180696f092ab80de50783", subdirectory = "api" }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

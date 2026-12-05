@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- Ask for their side: officers can privately ask a reported member (or anyone) for their side in a new thread that
+  keeps the report, the reporter and the report's own thread hidden from them
+- Incidents group related reports, responses and actions under one numbered story, with its own post in
+  #moderator-only and a view on the Officers page
+- Report and response threads save a transcript for officers when they close
+- Right-click a member, then Apps, Report member, to report them without a message to point at
+- Quiet report and response threads get asked to close after two days, and close themselves a day later if nobody
+  answers
+
 ## v0.1.0 (2026-10-30)
 
 ### New

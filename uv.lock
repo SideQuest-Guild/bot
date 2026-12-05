@@ -1278,7 +1278,7 @@ wheels = [
 [[package]]
 name = "sidequest-api"
 version = "0.1.0"
-source = { git = "https://github.com/SideQuest-Guild/website?subdirectory=api&rev=89aac43c3ca0c9d4bd5680fabf2fe604e4bd7d49#89aac43c3ca0c9d4bd5680fabf2fe604e4bd7d49" }
+source = { git = "https://github.com/SideQuest-Guild/website?subdirectory=api&rev=1f8de9a169a621bcdcb180696f092ab80de50783#1f8de9a169a621bcdcb180696f092ab80de50783" }
 dependencies = [
     { name = "advanced-alchemy", extra = ["uuid"] },
     { name = "alembic" },
@@ -1329,7 +1329,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=13" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pydantic-settings", specifier = ">=2.16" },
-    { name = "sidequest-common", git = "https://github.com/SideQuest-Guild/website?subdirectory=packages%2Fsidequest-common&rev=89aac43c3ca0c9d4bd5680fabf2fe604e4bd7d49" },
+    { name = "sidequest-common", git = "https://github.com/SideQuest-Guild/website?subdirectory=packages%2Fsidequest-common&rev=1f8de9a169a621bcdcb180696f092ab80de50783" },
     { name = "tenacity", specifier = ">=9.2" },
 ]
 
@@ -1343,13 +1343,13 @@ dev = [
     { name = "pytest-socket", specifier = ">=0.7" },
     { name = "respx", specifier = ">=0.23" },
     { name = "ruff", specifier = ">=0.17" },
-    { name = "sidequest-api", git = "https://github.com/SideQuest-Guild/website?subdirectory=api&rev=89aac43c3ca0c9d4bd5680fabf2fe604e4bd7d49" },
+    { name = "sidequest-api", git = "https://github.com/SideQuest-Guild/website?subdirectory=api&rev=1f8de9a169a621bcdcb180696f092ab80de50783" },
 ]
 
 [[package]]
 name = "sidequest-common"
 version = "0.1.0"
-source = { git = "https://github.com/SideQuest-Guild/website?subdirectory=packages%2Fsidequest-common&rev=89aac43c3ca0c9d4bd5680fabf2fe604e4bd7d49#89aac43c3ca0c9d4bd5680fabf2fe604e4bd7d49" }
+source = { git = "https://github.com/SideQuest-Guild/website?subdirectory=packages%2Fsidequest-common&rev=1f8de9a169a621bcdcb180696f092ab80de50783#1f8de9a169a621bcdcb180696f092ab80de50783" }
 dependencies = [
     { name = "advanced-alchemy" },
     { name = "pydantic" },
@@ -1610,16 +1610,16 @@ wheels = [
 
 [[package]]
 name = "wow"
-version = "0.6.0"
+version = "0.6.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
     { name = "httpx" },
     { name = "msgspec" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/63/12/8220aadc97225cc5677d61ea3d7f43eef4cd195363e8e9be93f3bda608f7/wow-0.6.0.tar.gz", hash = "sha256:4e7f92d8605a1a8f863926594e0efe2a26e4851a4c07b72c9bc3f8da756f95e2", size = 63669, upload-time = "2026-11-13T19:33:30.697Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/16/02/d20e3c9534dee66d03690e9dbb5ed844193cf72ad64ac63f5e70ecd6f5eb/wow-0.6.1.tar.gz", hash = "sha256:37a6ae5c1733e37ca3ec77b458c7f72881ad338b37b7eb6436d3c8b938d342ba", size = 63786, upload-time = "2026-12-01T05:44:01.389Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fe/c4/980458c2ecb7deeffc21f45ff5573a2ade1c1504b8ddb193ed450b1011a8/wow-0.6.0-py3-none-any.whl", hash = "sha256:7125ef011a6f4ba0b1aff228c5b4f5dbcf1085a2ceebe88035ed295f5cbaeee7", size = 100580, upload-time = "2026-11-13T19:33:29.428Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/fc/91c226ac07ed32d7951b36ba602d714303aff8edbb3e7198aafc3d703e70/wow-0.6.1-py3-none-any.whl", hash = "sha256:3ada5ddddbe910e3ba390a0b50eca7ea6e2cb8ae7db400b4705a9bda1ed006f5", size = 100715, upload-time = "2026-12-01T05:44:00.108Z" },
 ]
 
 [[package]]

@@ -20,6 +20,7 @@ from sidequest_bot.plugins.group_finder import (
     SOFTRES_HOLD_MAX_HOURS,
     SOFTRES_HOLD_MINUTES_AFTER_START,
     SOFTRES_HOLD_MINUTES_DEFAULT,
+    SOFTRES_NOT_FOUND_RETRY,
     SOFTRES_NOT_IN_SERVER_MESSAGE,
     GroupFinderCog,
     _lfg_category_channel,
@@ -233,7 +234,7 @@ def _make_cog(*, api: SideQuestAPI, guild: MagicMock, config: SimpleNamespace) -
     cog._spawn_lock = asyncio.Lock()
     cog._pug_orphan_since = {}
     cog._pug_kick_forbidden_warned = set()
-    cog._softres_not_site_guild_ids = set()
+    cog._softres_not_site_guild_ids = {}
     cog._softres_inflight = set()
     cog._softres_handled = {}
     return cog
@@ -292,15 +293,23 @@ class TestSoftresPollLoop:
         assert "pugrole" in fields.error
         assert cog._groups == {}
 
-    async def test_unknown_guild_is_skipped_and_remembered(self, api: SideQuestAPI) -> None:
+    async def test_a_404_guild_is_skipped_for_a_while_then_asked_again(
+        self, api: SideQuestAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         guild, config = _lfg_setup()
         guild.id = GUILD_ID + 1  # not the site guild: the real API 404s list_discord_requests for it
         cog = _make_cog(api=api, guild=guild, config=config)
+        lister = AsyncMock(wraps=api.list_softres_discord_requests)
+        monkeypatch.setattr(api, "list_softres_discord_requests", lister)
 
         await cog._softres_poll_loop.coro(cog)
         await cog._softres_poll_loop.coro(cog)
+        assert lister.await_count == 1, "skipped right after a 404"
 
-        assert guild.id in cog._softres_not_site_guild_ids
+        # A 404 can also mean the site hasn't deployed the route yet, so it's asked again later.
+        cog._softres_not_site_guild_ids[guild.id] -= SOFTRES_NOT_FOUND_RETRY
+        await cog._softres_poll_loop.coro(cog)
+        assert lister.await_count == 2, "asked again once the retry window passes"
 
     async def test_a_failed_ack_never_opens_a_second_group(
         self, api: SideQuestAPI, database_url: str, monkeypatch: pytest.MonkeyPatch

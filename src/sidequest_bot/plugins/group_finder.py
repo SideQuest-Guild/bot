@@ -100,6 +100,8 @@ RENAME_LIMIT = 2
 """Discord allows about two channel renames per ten minutes."""
 
 SOFTRES_POLL_INTERVAL_SECONDS = 10
+SOFTRES_NOT_FOUND_RETRY = timedelta(minutes=10)
+"""How long a guild whose soft-reserves request list 404'd is skipped before asking again."""
 SOFTRES_HOLD_MINUTES_AFTER_START = 30
 """Hold a soft-reserve group open until this long after ``starts_at``, when that's upcoming and soon."""
 SOFTRES_HOLD_MINUTES_DEFAULT = 60
@@ -1013,7 +1015,9 @@ class GroupFinderCog(commands.Cog):
         self._pug_orphan_since: dict[int, datetime] = {}
         """Per-member clock for :func:`pug_sweep_decision`'s ``orphaned_since``. Reset by a restart (documented)."""
         self._pug_kick_forbidden_warned: set[int] = set()
-        self._softres_not_site_guild_ids: set[int] = set()
+        self._softres_not_site_guild_ids: dict[int, datetime] = {}
+        """Guild id -> when its request list last 404'd. Skipped for :data:`SOFTRES_NOT_FOUND_RETRY`, not forever: a
+        404 also means the site hasn't deployed the route yet."""
         self._softres_inflight: set[str] = set()
         self._softres_handled: dict[str, datetime] = {}
         """Sheet code -> the ``requested_at`` already handled, so a failed ack never opens a second group. A leader's
@@ -2149,18 +2153,21 @@ class GroupFinderCog(commands.Cog):
     @tasks.loop(seconds=SOFTRES_POLL_INTERVAL_SECONDS)
     async def _softres_poll_loop(self) -> None:
         for guild in list(self.bot.guilds):
-            if guild.id in self._softres_not_site_guild_ids:
+            skipped_at = self._softres_not_site_guild_ids.get(guild.id)
+            if skipped_at is not None and datetime.now(UTC) - skipped_at < SOFTRES_NOT_FOUND_RETRY:
                 continue
             try:
                 requests = await self.bot.api.list_softres_discord_requests(guild.id)
             except NotFoundError:
-                logger.info("Guild %s is not the site guild; no longer polling softres Discord requests", guild.id)
-                self._softres_not_site_guild_ids.add(guild.id)
+                if skipped_at is None:
+                    logger.info("Guild %s has no softres Discord requests route; retrying every 10 minutes", guild.id)
+                self._softres_not_site_guild_ids[guild.id] = datetime.now(UTC)
                 continue
             except APIError:
                 # Must not escape: an unhandled exception stops a tasks.loop for good. Retried next tick.
                 logger.warning("Softres Discord request poll failed for guild %s", guild.id, exc_info=True)
                 continue
+            self._softres_not_site_guild_ids.pop(guild.id, None)
             for request in requests:
                 if request.code in self._softres_inflight:
                     continue

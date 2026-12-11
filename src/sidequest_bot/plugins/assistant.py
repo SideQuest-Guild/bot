@@ -16,11 +16,11 @@ Off unless ``AI_API_KEY`` is set. ``AI_BASE_URL`` and ``AI_MODEL`` pick any Open
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, Self
 
 import discord
 from discord.ext import commands
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
@@ -88,16 +88,36 @@ allow_role_in_channel.
 decide. The plan is shown separately, so don't list it. No headings."""
 
 
+OPENROUTER_BASE_URL: Final = "https://openrouter.ai/api/v1"
+ANTHROPIC_BASE_URL: Final = "https://api.anthropic.com/v1"
+
+
 class AssistantSettings(BaseSettings):
-    """AI helper settings (``AI_*``). Any OpenAI-compatible chat completions API works."""
+    """AI helper settings (``AI_*``). Any OpenAI-compatible chat completions API works.
+
+    An Anthropic key (``sk-ant-``) left on the default OpenRouter URL goes to Anthropic's own OpenAI-compatible
+    endpoint instead, with the OpenRouter-style model name (``anthropic/claude-haiku-5.5``) turned into Anthropic's
+    (``claude-haiku-5-5``): OpenRouter rejects Anthropic keys, so that pairing could never work as configured.
+    """
 
     model_config = SettingsConfigDict(env_prefix="AI_", env_file=".env", extra="ignore", case_sensitive=False)
 
     API_KEY: SecretStr | None = None
-    BASE_URL: str = "https://openrouter.ai/api/v1"
+    BASE_URL: str = OPENROUTER_BASE_URL
     MODEL: str = "anthropic/claude-haiku-5.5"
     REASONING: str = "low"
     """OpenRouter ``reasoning.effort``: none, minimal, low, medium, high. Thinking is billed as output."""
+
+    @model_validator(mode="after")
+    def _route_anthropic_keys(self) -> Self:
+        if (
+            self.API_KEY is not None
+            and self.API_KEY.get_secret_value().startswith("sk-ant-")
+            and self.BASE_URL.rstrip("/") == OPENROUTER_BASE_URL
+        ):
+            self.BASE_URL = ANTHROPIC_BASE_URL
+            self.MODEL = self.MODEL.removeprefix("anthropic/").replace(".", "-")
+        return self
 
 
 class PlanError(Exception):

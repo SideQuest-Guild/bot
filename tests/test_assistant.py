@@ -18,6 +18,7 @@ from sidequest_bot.plugins.assistant import (
     LLM_DOWN,
     MAX_STEPS,
     AssistantCog,
+    AssistantSettings,
     Plan,
     PlanView,
     Toolbox,
@@ -460,3 +461,25 @@ class TestChatClient:
             with pytest.raises(LLMError, match="429"):
                 await client.complete([])
         assert route.call_count == 7
+
+
+class TestAssistantSettingsProvider:
+    """An Anthropic key on the default OpenRouter URL can't work there, so it goes to Anthropic's endpoint."""
+
+    @staticmethod
+    def _settings(**env: str) -> AssistantSettings:
+        return AssistantSettings(_env_file=None, **env)
+
+    def test_anthropic_key_on_default_url_goes_to_anthropic(self) -> None:
+        settings = self._settings(API_KEY="sk-ant-api03-test")
+        assert settings.BASE_URL == "https://api.anthropic.com/v1"
+        assert settings.MODEL == "claude-haiku-5-5"
+
+    def test_openrouter_key_keeps_openrouter(self) -> None:
+        settings = self._settings(API_KEY="sk-or-v1-test")
+        assert settings.BASE_URL == "https://openrouter.ai/api/v1"
+        assert settings.MODEL == "anthropic/claude-haiku-5.5"
+
+    def test_explicit_base_url_wins(self) -> None:
+        settings = self._settings(API_KEY="sk-ant-api03-test", BASE_URL="https://proxy.example/v1", MODEL="m")
+        assert (settings.BASE_URL, settings.MODEL) == ("https://proxy.example/v1", "m")

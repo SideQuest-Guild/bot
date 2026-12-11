@@ -41,6 +41,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 from uuid import UUID
@@ -56,6 +57,7 @@ from sidequest_bot.lib.embeds import Colors
 from sidequest_bot.lib.instances import DUNGEONS_HIGH, DUNGEONS_LOW, RAIDS
 from sidequest_bot.plugins.welcome import autorole_block_reason
 from sidequest_common.schemas import (
+    DEFAULT_RESERVES_PER_PLAYER,
     EMPTY_GRACE_SECONDS,
     GROUP_KIND_DEFAULT_CAP,
     GROUP_KIND_LABELS,
@@ -65,7 +67,10 @@ from sidequest_common.schemas import (
     MAX_GROUP_NAME_LENGTH,
     MAX_GROUP_NOTE_LENGTH,
     MAX_LIVE_GROUPS,
+    MAX_RESERVES_PER_PLAYER,
     MAX_TRANSCRIPT_MESSAGES,
+    MIN_RESERVES_PER_PLAYER,
+    SOFTRES_RAID_SLUGS,
     EventKind,
     GroupEndReason,
     GroupMemberMinutes,
@@ -79,12 +84,18 @@ from sidequest_common.schemas import (
     GuildConfigUpdate,
     SignupRole,
     SoftresDiscordAck,
+    SoftresSheetFromDiscord,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
 
-    from sidequest_common.schemas import EventSummary, GuildConfigSchema, SoftresDiscordRequest
+    from sidequest_common.schemas import (
+        EventSummary,
+        GuildConfigSchema,
+        SoftresDiscordGroup,
+        SoftresDiscordRequest,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +119,17 @@ SOFTRES_HOLD_MINUTES_DEFAULT = 60
 """Hold a soft-reserve group open this long when ``starts_at`` is missing, past, or more than a day out."""
 SOFTRES_HOLD_MAX_HOURS = 24
 SOFTRES_NOT_IN_SERVER_MESSAGE = "You're not in the SideQuest Discord server."
+SOFTRES_GROUP_CACHE_SECONDS = 30
+"""How long a sheet group's listen-in speakers are cached per channel before re-fetching; a 404 (not a sheet group)
+is cached for the group's life instead."""
+
+SOFTRES_RAID_LABELS: dict[str, str] = {
+    "barrow-deeps": "Barrow Deeps",
+    "hyjal-summit": "Hyjal Summit",
+    "onyxias-lair": "Onyxia's Lair",
+}
+SOFTRES_RAID_SIZES: dict[str, int] = {"barrow-deeps": 10, "hyjal-summit": 20, "onyxias-lair": 40}
+"""Max raiders per :data:`SOFTRES_RAID_LABELS` slug, for the closest-to-cap default and the raid select's labels."""
 
 MAX_CHANNEL_NAME_LENGTH = 100
 MIN_GROUPED_MEMBERS = 2
@@ -163,8 +185,10 @@ _BANNER = files("sidequest_bot") / "assets" / "lfg" / "banner.jpg"
 _UUID_PATTERN = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _SPAWN_CUSTOM_ID_RE = re.compile(r"^sq:lfg:spawn:(?P<kind>[a-z_]+)$")
 _OWNER_CUSTOM_ID_RE = re.compile(
-    rf"^sq:lfg:owner:(?P<action>activity|rename|cap|locktoggle|transfer|end):(?P<session_id>{_UUID_PATTERN})$"
+    rf"^sq:lfg:owner:(?P<action>activity|rename|cap|locktoggle|transfer|end|openmic|softres):"
+    rf"(?P<session_id>{_UUID_PATTERN})$"
 )
+_LISTEN_IN_TALK_CUSTOM_ID_RE = re.compile(rf"^sq:lfg:listenin:talk:(?P<session_id>{_UUID_PATTERN})$")
 _EVENT_CUSTOM_ID_RE = re.compile(rf"^sq:lfg:event:(?P<event_id>{_UUID_PATTERN})$")
 _PUG_CUSTOM_ID = "sq:lfg:pug"
 _PUG_CUSTOM_ID_RE = re.compile(r"^sq:lfg:pug$")
@@ -315,14 +339,50 @@ def softres_hold_until(starts_at: datetime | None, now: datetime) -> datetime:
     return now + timedelta(minutes=SOFTRES_HOLD_MINUTES_DEFAULT)
 
 
-def softres_group_message(request: SoftresDiscordRequest, owner_mention: str) -> str:
-    """The message posted in a soft-reserve group's chat: who started it, the raid, start time, and the sheet link."""
+def softres_group_message(request: SoftresDiscordRequest, owner_mention: str, *, listen_in: bool) -> str:
+    """The message posted in a soft-reserve group's chat: who started it, the raid, start time, and the sheet link.
+
+    ``listen_in`` adds a line noting anyone can join to listen while only the raid's people can talk.
+    """
     when = f" · starts <t:{int(request.starts_at.timestamp())}:F>" if request.starts_at else ""
     plural = "" if request.reserves_per_player == 1 else "s"
+    listen_in_line = "\nGuildies can join to listen; the raid's players can talk." if listen_in else ""
     return (
         f"{owner_mention} opened this group for **{request.raid_name}**{when}.\n"
-        f"Reserve up to {request.reserves_per_player} item{plural}: {request.sheet_url}"
+        f"Reserve up to {request.reserves_per_player} item{plural}: {request.sheet_url}{listen_in_line}"
     )
+
+
+def is_listen_in(overwrite: discord.PermissionOverwrite) -> bool:
+    """Whether ``@everyone``'s permission overwrite denies Speak: the channel is in listen-in mode."""
+    return overwrite.speak is False
+
+
+def overwrite_with(overwrite: discord.PermissionOverwrite, **changes: bool | None) -> discord.PermissionOverwrite:
+    """A copy of ``overwrite`` with ``changes`` applied, leaving every other permission untouched."""
+    return discord.PermissionOverwrite(**{**dict(overwrite), **changes})
+
+
+def listen_in_role_targets(
+    overwrite_targets: Iterable[discord.Role], *, exempt_role_id: int | None
+) -> list[discord.Role]:
+    """Role overwrites listen-in should flip speak on.
+
+    Every role except ``exempt_role_id`` (the group's own role) and officer roles (``mute_members`` or
+    ``administrator``), who could unmute themselves anyway.
+    """
+    return [
+        role
+        for role in overwrite_targets
+        if role.id != exempt_role_id and not role.permissions.mute_members and not role.permissions.administrator
+    ]
+
+
+def default_softres_raid(cap: int | None) -> str:
+    """The soft-reserve raid slug whose player count is closest to ``cap``, or the first raid if ``cap`` is unset."""
+    if cap is None:
+        return SOFTRES_RAID_SLUGS[0]
+    return min(SOFTRES_RAID_SLUGS, key=lambda slug: abs(SOFTRES_RAID_SIZES[slug] - cap))
 
 
 def _lfg_category_channel(guild: discord.Guild, config: GuildConfigSchema) -> discord.CategoryChannel | None:
@@ -564,6 +624,14 @@ class LiveGroup:
     """Set for a PUG group whose invite is still live. Not persisted: lost (and not recreated) across a restart."""
     hold_until: datetime | None = None
     """Won't be torn down for emptiness before this time (e.g. a soft-reserve group's reserved slot)."""
+    softres: bool = False
+    """True once this group has a linked soft-reserve sheet (opened by the site, or by its own Soft reserves
+    control): shows the listen-in owner controls. Not restored across a restart; a recovered group's controls
+    discover this again lazily, from the API, the first time they need to know."""
+    sheet_url: str | None = None
+    """The linked sheet's page, once known, for the owner controls' link button."""
+    owner_controls_message_id: int | None = None
+    """The owner-controls message posted once in the group's chat, so it can be refreshed in place."""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
     @property
@@ -648,11 +716,22 @@ def build_card_layout(content: CardContent, *, kind: EventKind, join_url: str) -
 
 
 def build_owner_controls_layout(
-    session_id: UUID, *, kind: EventKind, locked: bool, invite_url: str | None = None
+    session_id: UUID,
+    *,
+    kind: EventKind,
+    locked: bool,
+    invite_url: str | None = None,
+    show_softres_button: bool = False,
+    softres: bool = False,
+    listen_in: bool = False,
+    sheet_url: str | None = None,
 ) -> discord.ui.LayoutView:
     """The owner controls posted once in a group channel's text chat.
 
     ``invite_url`` adds a line with the PUG group's invite link, for a PUG group whose invite is still live.
+    ``show_softres_button`` offers a Soft reserves button on a PUG raid group with no sheet yet. ``softres`` shows
+    the listen-in controls, for a group with a linked sheet (``listen_in`` says which mode it's currently in);
+    ``sheet_url`` turns the Soft reserves control into a link button once the sheet is open.
     """
     container = discord.ui.Container(accent_colour=KIND_COLORS[kind])
     container.add_item(
@@ -667,6 +746,25 @@ def build_owner_controls_layout(
                 *(_in_layout(OwnerControlButton(session_id, action, locked=locked)) for action in actions)
             )
         )
+    if show_softres_button:
+        container.add_item(discord.ui.ActionRow(_in_layout(OwnerControlButton(session_id, "softres"))))
+    if softres:
+        mode = (
+            "Guildies can join to listen; only the raid's people can talk."
+            if listen_in
+            else "Open mic: anyone in the channel can talk."
+        )
+        container.add_item(discord.ui.TextDisplay(f"🎙️ **Listen-in:** {mode}"))
+        container.add_item(discord.ui.ActionRow(_in_layout(ListenInTalkSelect(session_id))))
+        container.add_item(
+            discord.ui.ActionRow(_in_layout(OwnerControlButton(session_id, "openmic", listen_in=listen_in)))
+        )
+        if sheet_url is not None:
+            container.add_item(
+                discord.ui.ActionRow(
+                    discord.ui.Button(style=discord.ButtonStyle.link, label="Soft reserve sheet", url=sheet_url)
+                )
+            )
     if invite_url is not None:
         container.add_item(discord.ui.TextDisplay(f"🌐 **Invite link for outside players:** {invite_url}"))
     container.add_item(
@@ -725,15 +823,18 @@ class OwnerControlButton(discord.ui.DynamicItem[discord.ui.Button], template=_OW
         "cap": ("Set cap", "👥"),
         "transfer": ("Transfer", "👑"),
         "end": ("End", "⏹️"),
+        "softres": ("Soft reserves", "📋"),
     }
     _STYLES: dict[str, discord.ButtonStyle] = {
         "activity": discord.ButtonStyle.primary,
         "end": discord.ButtonStyle.danger,
     }
 
-    def __init__(self, session_id: UUID, action: str, *, locked: bool = False) -> None:
+    def __init__(self, session_id: UUID, action: str, *, locked: bool = False, listen_in: bool = False) -> None:
         if action == "locktoggle":
             label, emoji = ("Unlock", "🔓") if locked else ("Lock", "🔒")
+        elif action == "openmic":
+            label, emoji = ("Open mic", "🔊") if listen_in else ("Back to listen-in", "🤫")
         else:
             label, emoji = self._LABELS[action]
         super().__init__(
@@ -814,6 +915,36 @@ class PugButton(discord.ui.DynamicItem[discord.ui.Button], template=_PUG_CUSTOM_
             await cog.handle_pug_click(interaction)
 
 
+class ListenInTalkSelect(discord.ui.DynamicItem[discord.ui.UserSelect], template=_LISTEN_IN_TALK_CUSTOM_ID_RE):
+    """A sheet group's "Let someone talk" user select; state (the session) lives entirely in its ``custom_id``."""
+
+    def __init__(self, session_id: UUID) -> None:
+        super().__init__(
+            discord.ui.UserSelect(
+                placeholder="Let someone talk",
+                min_values=1,
+                max_values=1,
+                custom_id=f"sq:lfg:listenin:talk:{session_id}",
+            )
+        )
+        self.session_id = session_id
+
+    @classmethod
+    async def from_custom_id(
+        cls, _interaction: discord.Interaction[SideQuestBot], _item: discord.ui.Item[Any], match: re.Match[str], /
+    ) -> Self:
+        """Rebuild the select from a dispatched component after a restart."""
+        return cls(UUID(match["session_id"]))
+
+    async def callback(self, interaction: discord.Interaction[SideQuestBot]) -> None:
+        """Route the pick to :meth:`GroupFinderCog.handle_listen_in_talk_select`."""
+        cog = interaction.client.get_cog("GroupFinderCog")
+        if isinstance(cog, GroupFinderCog) and self.item.values:
+            picked = self.item.values[0]
+            if isinstance(picked, discord.Member):
+                await cog.handle_listen_in_talk_select(interaction, session_id=self.session_id, member=picked)
+
+
 class PugKindSelect(discord.ui.Select["PugKindView"]):
     """Ephemeral, one-shot kind picker for a new PUG group."""
 
@@ -841,6 +972,83 @@ class PugKindView(discord.ui.View):
     def __init__(self, cog: GroupFinderCog) -> None:
         super().__init__(timeout=120)
         self.add_item(PugKindSelect(cog))
+
+
+class SoftresRaidSelect(discord.ui.Select["SoftresSheetView"]):
+    """Raid pick for a Soft reserves control: defaults to the raid closest to the group's cap."""
+
+    def __init__(self, default_raid: str) -> None:
+        super().__init__(
+            placeholder="Raid",
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(
+                    label=f"{SOFTRES_RAID_LABELS[slug]} ({SOFTRES_RAID_SIZES[slug]})",
+                    value=slug,
+                    default=slug == default_raid,
+                )
+                for slug in SOFTRES_RAID_SLUGS
+            ],
+        )
+
+    async def callback(self, interaction: discord.Interaction[SideQuestBot]) -> None:
+        """Acknowledge the pick; **Open sheet** reads it when clicked."""
+        await interaction.response.defer()
+
+
+class SoftresReservesSelect(discord.ui.Select["SoftresSheetView"]):
+    """Soft reserves per player pick for a Soft reserves control."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            placeholder="Soft reserves per player",
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(label=str(count), value=str(count), default=count == DEFAULT_RESERVES_PER_PLAYER)
+                for count in range(MIN_RESERVES_PER_PLAYER, MAX_RESERVES_PER_PLAYER + 1)
+            ],
+        )
+
+    async def callback(self, interaction: discord.Interaction[SideQuestBot]) -> None:
+        """Acknowledge the pick; **Open sheet** reads it when clicked."""
+        await interaction.response.defer()
+
+
+class _OpenSheetButton(discord.ui.Button):
+    """Opens the soft-reserve sheet with the raid and reserves picked in :class:`SoftresSheetView`."""
+
+    def __init__(self, cog: GroupFinderCog, session_id: UUID) -> None:
+        super().__init__(style=discord.ButtonStyle.primary, label="Open sheet")
+        self.cog = cog
+        self.session_id = session_id
+
+    async def callback(self, interaction: discord.Interaction[SideQuestBot]) -> None:
+        """Defer, then open the sheet with the view's current picks via the cog."""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        view = cast("SoftresSheetView", self.view)
+        if not view.raid_select.values or not view.reserves_select.values:
+            await interaction.followup.send("Pick a raid and reserves per player first.", ephemeral=True)
+            return
+        await self.cog.open_softres_sheet(
+            interaction,
+            session_id=self.session_id,
+            raid=view.raid_select.values[0],
+            reserves_per_player=int(view.reserves_select.values[0]),
+        )
+
+
+class SoftresSheetView(discord.ui.View):
+    """Ephemeral view for the Soft reserves owner control: raid + reserves picks, then Open sheet."""
+
+    def __init__(self, cog: GroupFinderCog, session_id: UUID, *, default_raid: str) -> None:
+        super().__init__(timeout=180)
+        self.raid_select = SoftresRaidSelect(default_raid)
+        self.reserves_select = SoftresReservesSelect()
+        self.add_item(self.raid_select)
+        self.add_item(self.reserves_select)
+        self.add_item(_OpenSheetButton(cog, session_id))
 
 
 class _DetailsButton(discord.ui.Button):
@@ -1041,6 +1249,8 @@ class GroupFinderCog(commands.Cog):
         self._pug_orphan_since: dict[int, datetime] = {}
         """Per-member clock for :func:`pug_sweep_decision`'s ``orphaned_since``. Reset by a restart (documented)."""
         self._pug_kick_forbidden_warned: set[int] = set()
+        self._listen_in_forbidden_warned: set[int] = set()
+        """Channel ids a Speak grant has already failed for and been logged, so it's not logged again every join."""
         self._softres_not_site_guild_ids: dict[int, datetime] = {}
         """Guild id -> when its request list last 404'd. Skipped for :data:`SOFTRES_NOT_FOUND_RETRY`, not forever: a
         404 also means the site hasn't deployed the route yet."""
@@ -1048,6 +1258,9 @@ class GroupFinderCog(commands.Cog):
         self._softres_handled: dict[str, datetime] = {}
         """Sheet code -> the ``requested_at`` already handled, so a failed ack never opens a second group. A leader's
         retry carries a new ``requested_at`` and is handled again."""
+        self._softres_group_cache: dict[int, tuple[SoftresDiscordGroup | None, datetime, bool]] = {}
+        """Channel id -> (group or ``None``, when fetched, whether found). A found entry is re-fetched after
+        :data:`SOFTRES_GROUP_CACHE_SECONDS`; a not-found one stays cached for the channel's life."""
         self._presence_tick.start()
         self._teardown_tick.start()
         self._daily_purge.start()
@@ -1367,11 +1580,14 @@ class GroupFinderCog(commands.Cog):
         display_name: str | None,
         pug: bool = False,
         hold_until: datetime | None = None,
+        softres: bool = False,
+        sheet_url: str | None = None,
     ) -> LiveGroup | str:
         """Create the channel, (for a PUG group) its role and invite, and the API session.
 
         Shared by the interaction spawn flow and the soft-reserve poll loop. Returns the new :class:`LiveGroup`, or a
-        user-facing failure message on error (nothing is left half-created).
+        user-facing failure message on error (nothing is left half-created). ``softres``/``sheet_url`` mark a group
+        the site already opened for a soft-reserve sheet.
         """
         cap = GROUP_KIND_DEFAULT_CAP[kind]
         try:
@@ -1441,6 +1657,8 @@ class GroupFinderCog(commands.Cog):
             pug_role_id=pug_role.id if pug_role is not None else None,
             invite_code=invite_code,
             hold_until=hold_until,
+            softres=softres,
+            sheet_url=sheet_url,
         )
         live.empty_since = datetime.now(UTC)
         self._groups[session.id] = live
@@ -1482,9 +1700,10 @@ class GroupFinderCog(commands.Cog):
             await interaction.followup.send(f"Opened <#{live.channel_id}>: {join_url}", ephemeral=True)
             return
         if pug:
+            softres_hint = " Start soft reserves from the controls in its chat." if kind == EventKind.RAID else ""
             await interaction.followup.send(
                 f"{KIND_EMOJI[kind]} <#{live.channel_id}> is yours. Share this invite link with outside players — "
-                f"they'll see only this group and #sign-the-ledger: {live.invite_url}",
+                f"they'll see only this group and #sign-the-ledger: {live.invite_url}{softres_hint}",
                 ephemeral=True,
             )
             return
@@ -1555,14 +1774,23 @@ class GroupFinderCog(commands.Cog):
 
     async def _post_owner_controls(self, channel: discord.VoiceChannel, live: LiveGroup) -> None:
         try:
-            await channel.send(
+            message = await channel.send(
                 view=build_owner_controls_layout(
-                    live.session_id, kind=live.kind, locked=live.locked, invite_url=live.invite_url
+                    live.session_id,
+                    kind=live.kind,
+                    locked=live.locked,
+                    invite_url=live.invite_url,
+                    show_softres_button=self._can_offer_softres(live),
+                    softres=live.softres,
+                    listen_in=is_listen_in(channel.overwrites_for(channel.guild.default_role)),
+                    sheet_url=live.sheet_url,
                 ),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except discord.HTTPException:
             logger.warning("Failed to post owner controls for group %s", live.session_id, exc_info=True)
+            return
+        live.owner_controls_message_id = message.id
 
     # --- Add details -------------------------------------------------------------------------------------------
 
@@ -1662,6 +1890,12 @@ class GroupFinderCog(commands.Cog):
             await interaction.response.send_message(
                 "End this group? Everyone will be disconnected.", view=EndConfirmView(self, session_id), ephemeral=True
             )
+        elif action == "openmic":
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            await self._toggle_listen_in(interaction, live)
+        elif action == "softres":
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            await self._handle_softres_button(interaction, live)
 
     async def _toggle_lock(self, interaction: discord.Interaction[SideQuestBot], live: LiveGroup) -> None:
         guild = interaction.guild
@@ -1679,7 +1913,9 @@ class GroupFinderCog(commands.Cog):
                 live.locked = False
             else:
                 overwrites = dict(channel.overwrites)
-                overwrites[guild.default_role] = discord.PermissionOverwrite(connect=False)
+                overwrites[guild.default_role] = overwrite_with(
+                    overwrites.get(guild.default_role, discord.PermissionOverwrite()), connect=False
+                )
                 if config.roster_role_id:
                     role = guild.get_role(config.roster_role_id)
                     if role is not None:
@@ -1694,15 +1930,222 @@ class GroupFinderCog(commands.Cog):
                     await interaction.followup.send("I need Manage Roles to lock this channel.", ephemeral=True)
                     return
                 live.locked = True
-        if interaction.message is not None:
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.message.edit(
-                    view=build_owner_controls_layout(
-                        live.session_id, kind=live.kind, locked=live.locked, invite_url=live.invite_url
-                    )
-                )
+        await self._refresh_owner_controls(guild, live)
         await self._refresh_card(guild, live)
         await interaction.followup.send("Locked." if live.locked else "Unlocked.", ephemeral=True)
+
+    @staticmethod
+    def _can_offer_softres(live: LiveGroup) -> bool:
+        """Whether a PUG raid group should offer the Soft reserves control: raid, PUG, and no sheet yet."""
+        return live.kind == EventKind.RAID and live.pug_role_id is not None and not live.softres
+
+    async def _refresh_owner_controls(self, guild: discord.Guild, live: LiveGroup) -> None:
+        """Redraw the owner-controls message in place, e.g. after Lock, listen-in, or a new soft-reserve sheet."""
+        if live.owner_controls_message_id is None:
+            return
+        channel = guild.get_channel(live.channel_id)
+        if not isinstance(channel, discord.VoiceChannel):
+            return
+        message = channel.get_partial_message(live.owner_controls_message_id)
+        with contextlib.suppress(discord.HTTPException):
+            await message.edit(
+                view=build_owner_controls_layout(
+                    live.session_id,
+                    kind=live.kind,
+                    locked=live.locked,
+                    invite_url=live.invite_url,
+                    show_softres_button=self._can_offer_softres(live),
+                    softres=live.softres,
+                    listen_in=is_listen_in(channel.overwrites_for(guild.default_role)),
+                    sheet_url=live.sheet_url,
+                )
+            )
+
+    async def _apply_listen_in(
+        self,
+        guild: discord.Guild,
+        channel: discord.VoiceChannel,
+        *,
+        owner_id: int,
+        exempt_role_id: int | None,
+        enable: bool,
+    ) -> bool:
+        """Set listen-in overwrites for this channel, or clear them.
+
+        Deny (``enable``) or restore (``not enable``) Speak on ``@everyone`` and every other role overwrite except
+        the group's own role and officer roles, and explicitly allow the owner. Reads each overwrite first and
+        changes only ``speak``, so nothing else it grants (view, connect, ...) is lost.
+
+        ``False`` if Discord refused (the channel stays open mic); never raises.
+        """
+        overwrites = dict(channel.overwrites)
+        role_targets = listen_in_role_targets(
+            (target for target in overwrites if isinstance(target, discord.Role) and target != guild.default_role),
+            exempt_role_id=exempt_role_id,
+        )
+        for target in (guild.default_role, *role_targets):
+            overwrites[target] = overwrite_with(
+                overwrites.get(target, discord.PermissionOverwrite()), speak=False if enable else None
+            )
+        owner = guild.get_member(owner_id)
+        if owner is not None:
+            overwrites[owner] = overwrite_with(overwrites.get(owner, discord.PermissionOverwrite()), speak=True)
+        try:
+            await channel.edit(overwrites=overwrites, reason="LFG: listen-in" if enable else "LFG: open mic")
+        except discord.Forbidden:
+            return False
+        return True
+
+    async def _toggle_listen_in(self, interaction: discord.Interaction[SideQuestBot], live: LiveGroup) -> None:
+        guild = interaction.guild
+        if guild is None:
+            return
+        channel = guild.get_channel(live.channel_id)
+        if not isinstance(channel, discord.VoiceChannel):
+            await interaction.followup.send("That channel is gone.", ephemeral=True)
+            return
+        currently_listen_in = is_listen_in(channel.overwrites_for(guild.default_role))
+        async with live.lock:
+            applied = await self._apply_listen_in(
+                guild,
+                channel,
+                owner_id=live.owner_id,
+                exempt_role_id=live.pug_role_id,
+                enable=not currently_listen_in,
+            )
+        if not applied:
+            await interaction.followup.send("I need Manage Roles to change this.", ephemeral=True)
+            return
+        await self._refresh_owner_controls(guild, live)
+        await interaction.followup.send(
+            "Open mic: anyone in the channel can talk." if currently_listen_in else "Back to listen-in.",
+            ephemeral=True,
+        )
+
+    async def _softres_group_for_channel(self, guild_id: int, channel_id: int) -> SoftresDiscordGroup | None:
+        """The sheet linked to ``channel_id``, if any: cached 30s when found, for the channel's life when not."""
+        now = datetime.now(UTC)
+        cached = self._softres_group_cache.get(channel_id)
+        if cached is not None:
+            group, checked_at, found = cached
+            if not found or now - checked_at < timedelta(seconds=SOFTRES_GROUP_CACHE_SECONDS):
+                return group
+        try:
+            group = await self.bot.api.get_softres_discord_group(guild_id, channel_id)
+        except NotFoundError:
+            self._softres_group_cache[channel_id] = (None, now, False)
+            return None
+        except APIError:
+            logger.warning("Failed to fetch softres Discord group for channel %s", channel_id, exc_info=True)
+            return cached[0] if cached is not None else None
+        self._softres_group_cache[channel_id] = (group, now, True)
+        return group
+
+    async def handle_listen_in_talk_select(
+        self, interaction: discord.Interaction[SideQuestBot], *, session_id: UUID, member: discord.Member
+    ) -> None:
+        """Owner control: let one member talk in a listen-in channel, right away."""
+        guild = interaction.guild
+        live = self._groups.get(session_id)
+        if guild is None or live is None:
+            await interaction.response.send_message("That group isn't live anymore.", ephemeral=True)
+            return
+        clicker = interaction.user
+        if not isinstance(clicker, discord.Member) or (
+            clicker.id != live.owner_id and not clicker.guild_permissions.manage_channels
+        ):
+            await interaction.response.send_message("Only the group's owner can do that.", ephemeral=True)
+            return
+        channel = guild.get_channel(live.channel_id)
+        if not isinstance(channel, discord.VoiceChannel):
+            await interaction.response.send_message("That channel is gone.", ephemeral=True)
+            return
+        overwrite = overwrite_with(channel.overwrites_for(member), speak=True)
+        try:
+            await channel.set_permissions(member, overwrite=overwrite, reason="LFG: let someone talk")
+        except discord.Forbidden:
+            await interaction.response.send_message("I need Manage Roles to change this.", ephemeral=True)
+            return
+        await interaction.response.send_message(f"{member.mention} can talk now.", ephemeral=True)
+
+    async def _handle_softres_button(self, interaction: discord.Interaction[SideQuestBot], live: LiveGroup) -> None:
+        guild = interaction.guild
+        if guild is None:
+            return
+        existing = await self._softres_group_for_channel(guild.id, live.channel_id)
+        if existing is not None:
+            live.softres = True
+            live.sheet_url = existing.sheet_url
+            await self._refresh_owner_controls(guild, live)
+            await interaction.followup.send(f"Soft reserves are already open: {existing.sheet_url}", ephemeral=True)
+            return
+        await interaction.followup.send(
+            "Pick the raid and reserves per player, then **Open sheet**.",
+            view=SoftresSheetView(self, live.session_id, default_raid=default_softres_raid(live.cap)),
+            ephemeral=True,
+        )
+
+    async def open_softres_sheet(
+        self, interaction: discord.Interaction[SideQuestBot], *, session_id: UUID, raid: str, reserves_per_player: int
+    ) -> None:
+        """Soft reserves control: start a sheet for this PUG raid group from Discord, then apply listen-in."""
+        guild = interaction.guild
+        live = self._groups.get(session_id)
+        if guild is None or live is None:
+            await interaction.followup.send("That group isn't live anymore.", ephemeral=True)
+            return
+        member = interaction.user
+        if not isinstance(member, discord.Member) or (
+            member.id != live.owner_id and not member.guild_permissions.manage_channels
+        ):
+            await interaction.followup.send("Only the group's owner can do that.", ephemeral=True)
+            return
+        try:
+            created = await self.bot.api.create_softres_sheet_from_discord(
+                guild.id,
+                SoftresSheetFromDiscord(
+                    creator_discord_id=str(live.owner_id),
+                    raid=raid,
+                    title=f"{SOFTRES_RAID_LABELS[raid]} PUG",
+                    reserves_per_player=reserves_per_player,
+                    channel_id=str(live.channel_id),
+                    session_id=live.session_id,
+                    invite_url=live.invite_url,
+                ),
+            )
+        except APIError as exc:
+            if exc.status_code == HTTPStatus.CONFLICT:
+                self._softres_group_cache.pop(live.channel_id, None)
+                existing = await self._softres_group_for_channel(guild.id, live.channel_id)
+                if existing is not None:
+                    live.softres = True
+                    live.sheet_url = existing.sheet_url
+                    await self._refresh_owner_controls(guild, live)
+                    await interaction.followup.send(
+                        f"Soft reserves are already open: {existing.sheet_url}", ephemeral=True
+                    )
+                    return
+            logger.warning("Failed to open a soft-reserve sheet for channel %s", live.channel_id, exc_info=True)
+            await interaction.followup.send("Couldn't open soft reserves; try again shortly.", ephemeral=True)
+            return
+        live.softres = True
+        live.sheet_url = created.sheet_url
+        channel = guild.get_channel(live.channel_id)
+        if isinstance(channel, discord.VoiceChannel):
+            applied = await self._apply_listen_in(
+                guild, channel, owner_id=live.owner_id, exempt_role_id=live.pug_role_id, enable=True
+            )
+            if not applied:
+                logger.warning("Failed to apply listen-in overwrites for channel %s", channel.id)
+            plural = "" if reserves_per_player == 1 else "s"
+            with contextlib.suppress(discord.HTTPException):
+                await channel.send(
+                    f"📋 Soft reserves are open: {created.sheet_url} — reserve up to {reserves_per_player} "
+                    f"item{plural}.",
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+        await self._refresh_owner_controls(guild, live)
+        await interaction.followup.send(f"Soft reserves are open: {created.sheet_url}", ephemeral=True)
 
     async def rename_group(
         self, interaction: discord.Interaction[SideQuestBot], *, session_id: UUID, name: str
@@ -2026,10 +2469,41 @@ class GroupFinderCog(commands.Cog):
             channel = guild.get_channel(live.channel_id)
             if not isinstance(channel, discord.VoiceChannel):
                 continue
+            joined = (
+                not member.bot
+                and after.channel is not None
+                and after.channel.id == channel_id
+                and (before.channel is None or before.channel.id != channel_id)
+            )
+            if joined:
+                await self._handle_listen_in_join(guild, channel, member)
             async with live.lock:
                 present = {m.id for m in channel.members if not m.bot}
                 await self._update_presence_state(guild, live, present, datetime.now(UTC))
             self._debounce_card(guild, live)
+
+    async def _handle_listen_in_join(
+        self, guild: discord.Guild, channel: discord.VoiceChannel, member: discord.Member
+    ) -> None:
+        """Grant Speak to a listen-in channel's joiner who's allowed to talk. Never raises."""
+        if not is_listen_in(channel.overwrites_for(guild.default_role)):
+            return
+        overwrite = channel.overwrites_for(member)
+        if overwrite.speak:
+            return
+        allowed = member.guild_permissions.mute_members
+        if not allowed:
+            group = await self._softres_group_for_channel(guild.id, channel.id)
+            allowed = group is not None and str(member.id) in group.speaker_discord_ids
+        if not allowed:
+            return
+        overwrite = overwrite_with(overwrite, speak=True)
+        try:
+            await channel.set_permissions(member, overwrite=overwrite, reason="LFG: listen-in speaker")
+        except discord.Forbidden:
+            if channel.id not in self._listen_in_forbidden_warned:
+                logger.warning("Missing permission to grant Speak in listen-in channel %s", channel.id)
+                self._listen_in_forbidden_warned.add(channel.id)
 
     # --- Teardown ----------------------------------------------------------------------------------------------
 
@@ -2261,11 +2735,22 @@ class GroupFinderCog(commands.Cog):
                 display_name=request.title[:MAX_GROUP_NAME_LENGTH],
                 pug=True,
                 hold_until=hold_until,
+                softres=True,
+                sheet_url=request.sheet_url,
             )
         if isinstance(result, str):
             return SoftresDiscordAck(ok=False, error=result)
         live = result
-        await self._post_softres_message(guild, live, request, member)
+        channel = guild.get_channel(live.channel_id)
+        listen_in = False
+        if isinstance(channel, discord.VoiceChannel):
+            listen_in = await self._apply_listen_in(
+                guild, channel, owner_id=member.id, exempt_role_id=live.pug_role_id, enable=True
+            )
+            if not listen_in:
+                logger.warning("Failed to apply listen-in overwrites for channel %s", channel.id)
+            await self._refresh_owner_controls(guild, live)
+        await self._post_softres_message(guild, live, request, member, listen_in=listen_in)
         return SoftresDiscordAck(
             ok=True, invite_url=live.invite_url, channel_id=str(live.channel_id), session_id=live.session_id
         )
@@ -2283,14 +2768,20 @@ class GroupFinderCog(commands.Cog):
             return None
 
     async def _post_softres_message(
-        self, guild: discord.Guild, live: LiveGroup, request: SoftresDiscordRequest, member: discord.Member
+        self,
+        guild: discord.Guild,
+        live: LiveGroup,
+        request: SoftresDiscordRequest,
+        member: discord.Member,
+        *,
+        listen_in: bool,
     ) -> None:
         channel = guild.get_channel(live.channel_id)
         if not isinstance(channel, discord.VoiceChannel):
             return
         try:
             await channel.send(
-                softres_group_message(request, member.mention),
+                softres_group_message(request, member.mention, listen_in=listen_in),
                 allowed_mentions=discord.AllowedMentions(users=[member]),
             )
         except discord.HTTPException:
@@ -2466,5 +2957,5 @@ class GroupFinderCog(commands.Cog):
 
 async def setup(bot: SideQuestBot) -> None:
     """Register the persistent buttons and the cog."""
-    bot.add_dynamic_items(SpawnButton, OwnerControlButton, OpenVoiceButton, PugButton)
+    bot.add_dynamic_items(SpawnButton, OwnerControlButton, OpenVoiceButton, PugButton, ListenInTalkSelect)
     await bot.add_cog(GroupFinderCog(bot))

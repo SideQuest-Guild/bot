@@ -108,6 +108,18 @@ async def _move_channel(channel: MagicMock, *, after: MagicMock | None = None, *
         siblings.insert(siblings.index(after) + 1, channel)
 
 
+async def _channel_edit(channel: MagicMock, **kwargs: Any) -> None:
+    if kwargs.get("sync_permissions") and channel.category is not None:
+        channel.overwrites = dict(channel.category.overwrites)
+        channel.permissions_synced = True
+    if "overwrites" in kwargs:
+        channel.overwrites = dict(kwargs["overwrites"])
+        channel.permissions_synced = False
+    for attr in ("name", "user_limit", "status"):
+        if attr in kwargs:
+            setattr(channel, attr, kwargs[attr])
+
+
 async def _channel_set_permissions(
     channel: MagicMock, target: Any, *, overwrite: discord.PermissionOverwrite | None = None, **kwargs: Any
 ) -> None:
@@ -148,6 +160,21 @@ async def _create_thread(channel: MagicMock, *, name: str, **kwargs: Any) -> Mag
     return thread
 
 
+def _get_partial_message(channel: MagicMock, message_id: int, **_kwargs: Any) -> MagicMock:
+    existing = next((message for message in channel.messages if message.id == message_id), None)
+    if existing is not None:
+        return existing
+
+    async def _raise_not_found(**_edit_kwargs: Any) -> None:
+        raise discord.NotFound(MagicMock(status=404), "Unknown Message")
+
+    missing = MagicMock(spec=discord.PartialMessage)
+    missing.id = message_id
+    missing.edit = AsyncMock(side_effect=_raise_not_found)
+    missing.delete = AsyncMock(side_effect=_raise_not_found)
+    return missing
+
+
 def make_channel(
     spec: ChannelSpec,
     channel_id: int,
@@ -179,6 +206,8 @@ def make_channel(
     channel.history = lambda **kwargs: _channel_history(channel, **kwargs)
     channel.pins = lambda **kwargs: _channel_pins(channel, **kwargs)
     channel.move = AsyncMock(side_effect=functools.partial(_move_channel, channel))
+    channel.edit = AsyncMock(side_effect=functools.partial(_channel_edit, channel))
+    channel.get_partial_message = MagicMock(side_effect=functools.partial(_get_partial_message, channel))
     if spec is discord.TextChannel:
         channel.create_thread = AsyncMock(side_effect=functools.partial(_create_thread, channel))
     return channel

@@ -146,7 +146,11 @@ lives there.
   A raid leader can also open one from a soft reserve sheet on the website (**Start Discord group**): within about
   ten seconds the bot opens a `pug-raid` group owned by them, posts the sheet link in its chat, and hands the invite
   back to the sheet. That group stays up while empty until 30 minutes after the raid's start time (an hour if none is
-  set), so it's ready before people arrive.
+  set), so it's ready before people arrive. A group with a soft-reserve sheet starts in **listen-in** mode: any
+  guild member can join to listen, but only the raid's people (its sheet's reservers, its owner, and officers) can
+  talk, until the owner opens the mic from the group's controls. A raid PUG group opened from `#lfg` can also start
+  soft reserves for itself from its own controls — pick a raid and reserves per player, and it opens the sheet and
+  listen-in the same way.
 - **Server emoji.** Every role icon is also a server emoji named after it: `:warrior:`, `:mage:` and the other
   classes, the ranks such as `:quest_master:`, `:at_the_gate:`, and every badge such as `:first_steps:`. The bot adds
   any that are missing when it starts. It never changes or deletes an emoji, and leaves a name alone if the server

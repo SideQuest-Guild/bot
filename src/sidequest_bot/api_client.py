@@ -89,7 +89,10 @@ from sidequest_common.schemas import (
     SignupNoticesPage,
     SignupUpsert,
     SoftresDiscordAck,
+    SoftresDiscordGroup,
     SoftresDiscordRequest,
+    SoftresDiscordSheetCreated,
+    SoftresSheetFromDiscord,
     VoicePresenceReport,
     VoiceXPRequest,
     WeeklyBoardEvent,
@@ -1268,6 +1271,25 @@ class SideQuestAPI:
         Raises ``NotFoundError`` (unknown code) or ``APIError`` (409, already acked).
         """
         await self._request("POST", f"{self._guild(guild_id)}/softres/discord-requests/{code}", body=ack)
+
+    async def get_softres_discord_group(self, guild_id: int, channel_id: int) -> SoftresDiscordGroup:
+        """A sheet-opened PUG group's listen-in speaker list and sheet link, by its voice channel.
+
+        Raises ``NotFoundError`` when no sheet's Discord channel is ``channel_id``.
+        """
+        data = await self._request("GET", f"{self._guild(guild_id)}/softres/discord-groups/{channel_id}")
+        return _parse(SoftresDiscordGroup.model_validate, data)
+
+    async def create_softres_sheet_from_discord(
+        self, guild_id: int, sheet: SoftresSheetFromDiscord
+    ) -> SoftresDiscordSheetCreated:
+        """Start a soft-reserve sheet for an already-open PUG raid group, linked ready like a site-requested one.
+
+        Raises ``APIError`` (400 unknown raid, 403 creator isn't a guild member, 409 ``already_linked`` if the
+        channel already has a non-ended linked sheet).
+        """
+        data = await self._request("POST", f"{self._guild(guild_id)}/softres/sheets", body=sheet)
+        return _parse(SoftresDiscordSheetCreated.model_validate, data)
 
     # --- Items
 

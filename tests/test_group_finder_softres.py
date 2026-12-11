@@ -77,24 +77,32 @@ class TestSoftresHoldUntil:
 
 class TestSoftresGroupMessage:
     def test_includes_owner_raid_and_sheet_link(self) -> None:
-        message = softres_group_message(_request(reserves_per_player=3), "<@501>")
+        message = softres_group_message(_request(reserves_per_player=3), "<@501>", listen_in=False)
         assert "<@501>" in message
         assert "Onyxia's Lair" in message
         assert "Reserve up to 3 items" in message
         assert "https://sidequest-guild.com/softres/sheet/?id=abcd1234" in message
 
     def test_singular_reserve_count(self) -> None:
-        message = softres_group_message(_request(reserves_per_player=1), "<@501>")
+        message = softres_group_message(_request(reserves_per_player=1), "<@501>", listen_in=False)
         assert "Reserve up to 1 item:" in message
 
     def test_includes_start_time_when_known(self) -> None:
         starts_at = datetime(2026, 3, 1, 20, 0, tzinfo=UTC)
-        message = softres_group_message(_request(starts_at=starts_at), "<@501>")
+        message = softres_group_message(_request(starts_at=starts_at), "<@501>", listen_in=False)
         assert f"<t:{int(starts_at.timestamp())}:F>" in message
 
     def test_omits_start_time_when_unknown(self) -> None:
-        message = softres_group_message(_request(starts_at=None), "<@501>")
+        message = softres_group_message(_request(starts_at=None), "<@501>", listen_in=False)
         assert "<t:" not in message
+
+    def test_listen_in_adds_a_line(self) -> None:
+        message = softres_group_message(_request(), "<@501>", listen_in=True)
+        assert "Guildies can join to listen; the raid's players can talk." in message
+
+    def test_no_listen_in_omits_the_line(self) -> None:
+        message = softres_group_message(_request(), "<@501>", listen_in=False)
+        assert "Guildies can join to listen" not in message
 
 
 class TestShouldTearDownWithHoldUntil:
@@ -237,6 +245,7 @@ def _make_cog(*, api: SideQuestAPI, guild: MagicMock, config: SimpleNamespace) -
     cog._softres_not_site_guild_ids = {}
     cog._softres_inflight = set()
     cog._softres_handled = {}
+    cog._softres_group_cache = {}
     return cog
 
 

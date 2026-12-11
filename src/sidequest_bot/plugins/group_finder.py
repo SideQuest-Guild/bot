@@ -268,6 +268,32 @@ def tick_pug_minutes(pug_minutes: int, *, counted_ids: Collection[int], outsider
     return pug_minutes + (1 if counted_ids and outsider_ids else 0)
 
 
+LEDGER_CHANNEL_NAME = "sign-the-ledger"
+
+
+def pugrole_visibility_message(role_mention: str, visible: list[tuple[str, str]]) -> str:
+    """``/lfg pugrole``'s reply: what ``visible`` (``(name, mention)`` channels the PUG role sees) means.
+
+    Asks the officer to hide channels only when the role sees something besides ``#sign-the-ledger``.
+    """
+    extra = [mention for name, mention in visible if name != LEDGER_CHANNEL_NAME]
+    sees_ledger = any(name == LEDGER_CHANNEL_NAME for name, _ in visible)
+    if extra:
+        return (
+            f"PUG invites will grant {role_mention}. It can also see {', '.join(extra)}: hide those so outside "
+            f"players only see their group and #{LEDGER_CHANNEL_NAME}."
+        )
+    if sees_ledger:
+        return (
+            f"PUG invites will grant {role_mention}. It sees only #{LEDGER_CHANNEL_NAME}, so outside players will "
+            "see just that and their group. All set."
+        )
+    return (
+        f"PUG invites will grant {role_mention}. It can't see #{LEDGER_CHANNEL_NAME}: let it view that channel so "
+        "outside players can sign in."
+    )
+
+
 def should_tear_down(empty_since: datetime | None, now: datetime, hold_until: datetime | None = None) -> bool:
     """A channel empty (or never joined) for :data:`EMPTY_GRACE_SECONDS` or more should be torn down.
 
@@ -2396,17 +2422,12 @@ class GroupFinderCog(commands.Cog):
             await interaction.response.send_message("PUG groups disabled.", ephemeral=True)
             return
         visible = [
-            channel.mention
+            (channel.name, channel.mention)
             for channel in guild.channels
             if isinstance(channel, discord.TextChannel | discord.VoiceChannel)
             and channel.permissions_for(role).view_channel
         ]
-        listing = ", ".join(visible) if visible else "nothing (fully hidden)"
-        await interaction.response.send_message(
-            f"PUG invites will grant {role.mention}. It can currently see: {listing}. Hide everything but "
-            "#sign-the-ledger so outside players can't wander the server.",
-            ephemeral=True,
-        )
+        await interaction.response.send_message(pugrole_visibility_message(role.mention, visible), ephemeral=True)
 
     @lfg_group.command(name="status", description="Show the LFG panel channel, ping roles, and live groups.")
     async def lfg_status(self, interaction: discord.Interaction[SideQuestBot]) -> None:

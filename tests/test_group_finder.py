@@ -24,6 +24,7 @@ from sidequest_bot.plugins.group_finder import (
     pair_key,
     pug_channel_name,
     pug_sweep_decision,
+    pugrole_visibility_message,
     rename_cooldown_minutes,
     should_tear_down,
     slugify,
@@ -32,6 +33,23 @@ from sidequest_bot.plugins.group_finder import (
     voice_status,
 )
 from sidequest_common.schemas import GROUP_KINDS, MAX_GROUP_NAME_LENGTH, EventKind, SignupRole
+
+
+class TestPugroleVisibilityMessage:
+    def test_only_the_ledger_visible_is_all_set_with_no_hide_request(self) -> None:
+        text = pugrole_visibility_message("@PUG", [("sign-the-ledger", "#ledger")])
+        assert "All set" in text
+        assert "hide" not in text.lower()
+
+    def test_other_visible_channels_are_named_for_hiding(self) -> None:
+        text = pugrole_visibility_message("@PUG", [("sign-the-ledger", "#ledger"), ("general", "#general")])
+        assert "#general" in text
+        assert "hide those" in text
+        assert "All set" not in text
+
+    def test_ledger_hidden_asks_to_show_it(self) -> None:
+        text = pugrole_visibility_message("@PUG", [])
+        assert "can't see #sign-the-ledger" in text
 
 
 class TestAllocateGroupNumber:

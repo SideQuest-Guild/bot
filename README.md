@@ -188,6 +188,10 @@ lives there.
   (tanks) or damage (everyone else), and a bar chart where better points right. Changes too small to tell apart from
   the sim's random variation show as "about the same". When a ring or trinket is tried in both slots, the reply names
   the best one. Level 55+ only; healers, enhancement shamans and warlocks can't be simmed yet.
+- **After-pull review.** Seconds after a raid wipe or kill, the bot posts a quick recap in the pull channel: who
+  died and to what, the biggest (or most avoidable) damage taken, and how long the fight lasted, with an **Open
+  review** button to the full 2D replay on the site. Once the AI helper has looked it over, the same message gets a
+  one-line takeaway and a short "next pull" checklist.
 
 ## Commands for officers
 
@@ -198,6 +202,7 @@ Server Settings, Integrations. Settings are saved in the API and apply at once.
 |---|---|---|
 | `/eventsync forum [channel]` | Manage Server | Picks the forum for event threads. |
 | `/lfg channel <channel>`, `/lfg pingrole <kind> [role]`, `/lfg pugrole [role]`, `/lfg status` | Manage Server | Picks the `#lfg` panel channel, sets a kind's opt-in ping role, sets the role PUG invites give, or shows live groups. `/lfg pugrole` lists the channels that role can still see; hide all but `#sign-the-ledger`. |
+| `/pulls channel [channel]` | Manage Server | Picks where after-pull review recaps post (soft-reserved raids use their sheet's own group channel instead). Omit the channel to turn it off. |
 | `/weeklyboard channel`, `/weeklyboard preview` | Manage Server | Picks the weekly board's channel, or shows you this week's board. |
 | `/marketreport channel`, `/marketreport preview` | Manage Server | Picks the market report's channel, or shows you today's report. |
 | `/badges channel`, `/badges sync` | Manage Server | Picks where badges are announced, or checks for new badges now. |

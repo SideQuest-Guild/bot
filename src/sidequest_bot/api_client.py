@@ -128,6 +128,210 @@ _BEAST_FAMILIES = TypeAdapter(list[BeastFamilySchema])
 _SOFTRES_DISCORD_REQUESTS = TypeAdapter(list[SoftresDiscordRequest])
 
 
+class PullUnit(BaseModel):
+    """One combatant in a pull's ``units`` list (``PullSummary v1``).
+
+    Mirrors the contract by hand: the bot never needs the full summary shape (no raw position tracks), only what
+    the stats embed and AI prompt use.
+    """
+
+    guid: str
+    name: str
+    kind: Literal["player", "pet", "boss", "npc"]
+    spec_id: int | None = None
+    ilvl: float | None = None
+    max_hp: int | None = None
+    owner: int | None = None
+    npc_id: int | None = None
+
+
+class PullKillingBlow(BaseModel):
+    """The hit that killed a unit (``PullDeath.killing_blow``)."""
+
+    source: int | None = None
+    spell_id: int | None = None
+    spell: str | None = None
+    amount: int = 0
+    overkill: int | None = None
+
+
+class PullDeathRecapRow(BaseModel):
+    """One damage/heal row in a death's last-10s recap (``PullDeath.recap``)."""
+
+    t: int
+    kind: str
+    source: int | None = None
+    spell_id: int | None = None
+    spell: str | None = None
+    amount: int | None = None
+    hp_pct: float | None = None
+
+
+class PullDeath(BaseModel):
+    """One group member's death, with its killing blow and recap."""
+
+    unit: int
+    t: int
+    killing_blow: PullKillingBlow | None = None
+    recap: list[PullDeathRecapRow] = Field(default_factory=list)
+
+
+class PullDamageTaken(BaseModel):
+    """One group member's total damage from one enemy ability (``PullSummary.damage_taken``)."""
+
+    unit: int
+    spell_id: int | None = None
+    spell: str
+    source_npc_id: int | None = None
+    hits: int = 0
+    amount: int = 0
+
+
+class PullEnemyCast(BaseModel):
+    """One ``SPELL_CAST_START``/``SPELL_CAST_SUCCESS`` by a boss or NPC (``PullSummary.enemy_casts``)."""
+
+    t: int
+    source: int | None = None
+    event: str
+    spell_id: int | None = None
+    spell: str
+    target: int | None = None
+
+
+class PullInterrupt(BaseModel):
+    """One interrupted enemy cast (``PullSummary.interrupts``)."""
+
+    t: int
+    source: int | None = None
+    target: int | None = None
+    spell_id: int | None = None
+    spell: str | None = None
+    extra_spell_id: int | None = None
+    extra_spell: str | None = None
+
+
+class PullDebuff(BaseModel):
+    """One hostile-applied debuff's uptime on a group member (``PullSummary.debuffs``)."""
+
+    unit: int
+    spell_id: int | None = None
+    spell: str
+    count: int = 0
+    uptime_ms: int = 0
+
+
+class PullDispel(BaseModel):
+    """One dispel of a hostile debuff (``PullSummary.dispels``)."""
+
+    t: int
+    source: int | None = None
+    target: int | None = None
+    spell_id: int | None = None
+    spell: str | None = None
+    extra_spell_id: int | None = None
+    extra_spell: str | None = None
+
+
+class PullEncounter(BaseModel):
+    """``PullSummary.encounter``."""
+
+    id: int
+    name: str
+    difficulty: int | None = None
+    group_size: int | None = None
+    instance_id: int | None = None
+    zone: str | None = None
+    success: bool
+    fight_ms: int
+
+
+class PullSummary(BaseModel):
+    """The subset of ``PullSummary v1`` (the shared contract) the bot reads.
+
+    Never ``tracks``, so the AI prompt can't accidentally leak raw position data.
+    """
+
+    encounter: PullEncounter
+    boss_hp_pct_end: float | None = None
+    units: list[PullUnit] = Field(default_factory=list)
+    deaths: list[PullDeath] = Field(default_factory=list)
+    damage_taken: list[PullDamageTaken] = Field(default_factory=list)
+    boss_hp: list[tuple[int, float]] = Field(default_factory=list)
+    enemy_casts: list[PullEnemyCast] = Field(default_factory=list)
+    interrupts: list[PullInterrupt] = Field(default_factory=list)
+    debuffs: list[PullDebuff] = Field(default_factory=list)
+    dispels: list[PullDispel] = Field(default_factory=list)
+
+
+class NightPullDeath(BaseModel):
+    """One death shown for an earlier pull tonight (``GET .../pulls/pending``'s ``night`` list)."""
+
+    name: str
+    spell: str
+
+
+class NightPull(BaseModel):
+    """One earlier pull of the same night, for spotting repeat mistakes."""
+
+    id: str
+    attempt: int
+    encounter_name: str
+    success: bool
+    boss_hp_pct_end: float | None = None
+    death_count: int = 0
+    deaths: list[NightPullDeath] = Field(default_factory=list)
+
+
+PullReviewStatus = Literal["pending", "done", "failed", "skipped"]
+
+
+class PendingPull(BaseModel):
+    """``GET /api/guilds/{id}/pulls/pending``: a pull still needing a Discord post or an AI review."""
+
+    id: str
+    url: str
+    attempt: int
+    channel_id: str | None = None
+    discord_message_id: str | None = None
+    review_status: PullReviewStatus
+    summary: PullSummary
+    night: list[NightPull] = Field(default_factory=list)
+
+
+class PullReviewPlayerNote(BaseModel):
+    """One player's individual coaching note (``Review.players``)."""
+
+    name: str
+    note: str
+
+
+class PullReview(BaseModel):
+    """Body for ``PUT .../pulls/{id}/review``. Mirrors the contract's ``Review`` shape by hand."""
+
+    status: Literal["done", "failed", "skipped"]
+    headline: str | None = None
+    notes: dict[str, list[str]] = Field(default_factory=dict)
+    players: list[PullReviewPlayerNote] = Field(default_factory=list)
+    next_pull: list[str] = Field(default_factory=list)
+    model: str | None = None
+
+
+class PullDiscordLink(BaseModel):
+    """Body for ``PUT .../pulls/{id}/discord``."""
+
+    message_id: str
+    channel_id: str
+
+
+class PullChannelConfig(BaseModel):
+    """Body/response for ``GET``/``PUT /api/guilds/{id}/pulls/channel``."""
+
+    channel_id: str | None = None
+
+
+_PENDING_PULLS = TypeAdapter(list[PendingPull])
+
+
 class ItemSummary(BaseModel):
     """One item in a search result (``GET /api/items``); no icon or tooltip.
 
@@ -1488,3 +1692,31 @@ class SideQuestAPI:
         except NotFoundError:
             return None
         return _parse(MarketReport.model_validate, data)
+
+    # --- Pull reviews
+
+    async def list_pending_pulls(self, guild_id: int) -> list[PendingPull]:
+        """Pulls awaiting a Discord post or an AI review, oldest first (max 10).
+
+        Raises ``NotFoundError`` for a guild whose site hasn't deployed the route yet.
+        """
+        data = await self._request("GET", f"{self._guild(guild_id)}/pulls/pending")
+        return _parse(_PENDING_PULLS.validate_python, data)
+
+    async def set_pull_discord(self, guild_id: int, pull_id: str, link: PullDiscordLink) -> None:
+        """Record the stats embed's message/channel for a pull, so it's only posted once."""
+        await self._request("PUT", f"{self._guild(guild_id)}/pulls/{pull_id}/discord", body=link)
+
+    async def set_pull_review(self, guild_id: int, pull_id: str, review: PullReview) -> None:
+        """Save the AI review (or its ``skipped``/``failed`` status) for a pull."""
+        await self._request("PUT", f"{self._guild(guild_id)}/pulls/{pull_id}/review", body=review)
+
+    async def get_pull_channel(self, guild_id: int) -> PullChannelConfig:
+        """The guild's configured pull-review channel, or ``channel_id=None`` if unset."""
+        data = await self._request("GET", f"{self._guild(guild_id)}/pulls/channel")
+        return _parse(PullChannelConfig.model_validate, data)
+
+    async def set_pull_channel(self, guild_id: int, channel_id: int | None) -> None:
+        """Set (or clear) the guild's pull-review channel."""
+        body = PullChannelConfig(channel_id=str(channel_id) if channel_id is not None else None)
+        await self._request("PUT", f"{self._guild(guild_id)}/pulls/channel", body=body)

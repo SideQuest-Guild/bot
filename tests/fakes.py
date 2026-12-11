@@ -109,9 +109,10 @@ async def _move_channel(channel: MagicMock, *, after: MagicMock | None = None, *
 
 
 async def _channel_set_permissions(
-    channel: MagicMock, target: Any, *, overwrite: discord.PermissionOverwrite, **_kwargs: Any
+    channel: MagicMock, target: Any, *, overwrite: discord.PermissionOverwrite | None = None, **kwargs: Any
 ) -> None:
-    channel.overwrites[target] = overwrite
+    kwargs.pop("reason", None)
+    channel.overwrites[target] = overwrite if overwrite is not None else discord.PermissionOverwrite(**kwargs)
     channel.permissions_synced = False
 
 
@@ -172,6 +173,7 @@ def make_channel(
     channel.permissions_synced = category is not None and channel.overwrites == category.overwrites
     channel.overwrites_for.side_effect = lambda target: channel.overwrites.get(target, discord.PermissionOverwrite())
     channel.messages: list[MagicMock] = []
+    channel.members: list[MagicMock] = []
     channel.set_permissions = AsyncMock(side_effect=functools.partial(_channel_set_permissions, channel))
     channel.send = AsyncMock(side_effect=functools.partial(_channel_send, channel))
     channel.history = lambda **kwargs: _channel_history(channel, **kwargs)

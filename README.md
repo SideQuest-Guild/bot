@@ -143,6 +143,10 @@ lives there.
   they signed the ledger or a Quest Master confirmed them. Each PUG group has its own temporary role, deleted when the
   group ends. Hosting earns badges: **Open Road** for the first PUG group that keeps an outside player and a guild
   member together for ten minutes, **Crossroads Host** for ten of those, and **Caravan Master** for twenty-five.
+  A raid leader can also open one from a soft reserve sheet on the website (**Start Discord group**): within about
+  ten seconds the bot opens a `pug-raid` group owned by them, posts the sheet link in its chat, and hands the invite
+  back to the sheet. That group stays up while empty until 30 minutes after the raid's start time (an hour if none is
+  set), so it's ready before people arrive.
 - **Server emoji.** Every role icon is also a server emoji named after it: `:warrior:`, `:mage:` and the other
   classes, the ranks such as `:quest_master:`, `:at_the_gate:`, and every badge such as `:first_steps:`. The bot adds
   any that are missing when it starts. It never changes or deletes an emoji, and leaves a name alone if the server

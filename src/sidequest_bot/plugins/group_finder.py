@@ -40,7 +40,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 from uuid import UUID
@@ -78,12 +78,13 @@ from sidequest_common.schemas import (
     GroupTranscriptMessage,
     GuildConfigUpdate,
     SignupRole,
+    SoftresDiscordAck,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
 
-    from sidequest_common.schemas import EventSummary, GuildConfigSchema
+    from sidequest_common.schemas import EventSummary, GuildConfigSchema, SoftresDiscordRequest
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,14 @@ DAILY_PURGE_INTERVAL_HOURS = 24
 RENAME_WINDOW_SECONDS = 600
 RENAME_LIMIT = 2
 """Discord allows about two channel renames per ten minutes."""
+
+SOFTRES_POLL_INTERVAL_SECONDS = 10
+SOFTRES_HOLD_MINUTES_AFTER_START = 30
+"""Hold a soft-reserve group open until this long after ``starts_at``, when that's upcoming and soon."""
+SOFTRES_HOLD_MINUTES_DEFAULT = 60
+"""Hold a soft-reserve group open this long when ``starts_at`` is missing, past, or more than a day out."""
+SOFTRES_HOLD_MAX_HOURS = 24
+SOFTRES_NOT_IN_SERVER_MESSAGE = "You're not in the SideQuest Discord server."
 
 MAX_CHANNEL_NAME_LENGTH = 100
 MIN_GROUPED_MEMBERS = 2
@@ -257,9 +266,54 @@ def tick_pug_minutes(pug_minutes: int, *, counted_ids: Collection[int], outsider
     return pug_minutes + (1 if counted_ids and outsider_ids else 0)
 
 
-def should_tear_down(empty_since: datetime | None, now: datetime) -> bool:
-    """A channel empty (or never joined) for :data:`EMPTY_GRACE_SECONDS` or more should be torn down."""
+def should_tear_down(empty_since: datetime | None, now: datetime, hold_until: datetime | None = None) -> bool:
+    """A channel empty (or never joined) for :data:`EMPTY_GRACE_SECONDS` or more should be torn down.
+
+    Never before ``hold_until`` (a soft-reserve group's reserved slot), even if it's sat empty the whole time.
+    """
+    if hold_until is not None and now < hold_until:
+        return False
     return empty_since is not None and (now - empty_since).total_seconds() >= EMPTY_GRACE_SECONDS
+
+
+def softres_hold_until(starts_at: datetime | None, now: datetime) -> datetime:
+    """When a soft-reserve group's hold should expire.
+
+    30 minutes after ``starts_at`` when that's still upcoming and within a day; otherwise an hour from now (no
+    useful start time to hold for, or it's too far out to trust).
+    """
+    if starts_at is not None and now < starts_at <= now + timedelta(hours=SOFTRES_HOLD_MAX_HOURS):
+        return starts_at + timedelta(minutes=SOFTRES_HOLD_MINUTES_AFTER_START)
+    return now + timedelta(minutes=SOFTRES_HOLD_MINUTES_DEFAULT)
+
+
+def softres_group_message(request: SoftresDiscordRequest, owner_mention: str) -> str:
+    """The message posted in a soft-reserve group's chat: who started it, the raid, start time, and the sheet link."""
+    when = f" · starts <t:{int(request.starts_at.timestamp())}:F>" if request.starts_at else ""
+    plural = "" if request.reserves_per_player == 1 else "s"
+    return (
+        f"{owner_mention} opened this group for **{request.raid_name}**{when}.\n"
+        f"Reserve up to {request.reserves_per_player} item{plural}: {request.sheet_url}"
+    )
+
+
+def _lfg_category_channel(guild: discord.Guild, config: GuildConfigSchema) -> discord.CategoryChannel | None:
+    """The ``#lfg`` channel's category, or ``None`` if ``lfg_channel_id`` isn't set or it has no category."""
+    if config.lfg_channel_id is None:
+        return None
+    lfg_channel = guild.get_channel(config.lfg_channel_id)
+    if not isinstance(lfg_channel, discord.TextChannel) or lfg_channel.category is None:
+        return None
+    return lfg_channel.category
+
+
+def _softres_setup_error(category: discord.CategoryChannel | None, pug_role_id: int | None) -> str | None:
+    """What an officer must still set up before a soft-reserve Discord group can open, or ``None`` if ready."""
+    if category is None:
+        return "An officer needs to set up the #lfg channel before soft-reserve Discord groups can start."
+    if pug_role_id is None:
+        return "An officer needs to set the PUG role (`/lfg pugrole`) before soft-reserve Discord groups can start."
+    return None
 
 
 def _has_people(channel: object) -> bool:
@@ -480,6 +534,8 @@ class LiveGroup:
     """Minutes with at least one counted guild member and one outside PUG player present together."""
     invite_code: str | None = None
     """Set for a PUG group whose invite is still live. Not persisted: lost (and not recreated) across a restart."""
+    hold_until: datetime | None = None
+    """Won't be torn down for emptiness before this time (e.g. a soft-reserve group's reserved slot)."""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
     @property
@@ -957,10 +1013,16 @@ class GroupFinderCog(commands.Cog):
         self._pug_orphan_since: dict[int, datetime] = {}
         """Per-member clock for :func:`pug_sweep_decision`'s ``orphaned_since``. Reset by a restart (documented)."""
         self._pug_kick_forbidden_warned: set[int] = set()
+        self._softres_not_site_guild_ids: set[int] = set()
+        self._softres_inflight: set[str] = set()
+        self._softres_handled: dict[str, datetime] = {}
+        """Sheet code -> the ``requested_at`` already handled, so a failed ack never opens a second group. A leader's
+        retry carries a new ``requested_at`` and is handled again."""
         self._presence_tick.start()
         self._teardown_tick.start()
         self._daily_purge.start()
         self._pug_sweep.start()
+        self._softres_poll_loop.start()
 
     async def cog_unload(self) -> None:
         """Stop every loop and any pending debounced card refresh."""
@@ -968,6 +1030,7 @@ class GroupFinderCog(commands.Cog):
         self._teardown_tick.cancel()
         self._daily_purge.cancel()
         self._pug_sweep.cancel()
+        self._softres_poll_loop.cancel()
         for task in self._card_debounce.values():
             task.cancel()
 
@@ -1043,6 +1106,7 @@ class GroupFinderCog(commands.Cog):
             # The invite link itself isn't persisted, so a recovered PUG group's owner controls show no link until
             # the owner is told to make a fresh one (there's no API-side invite store to recreate it from).
             pug_role_id=int(session.pug_role_id) if session.pug_role_id else None,
+            hold_until=session.hold_until,
         )
         present = {member.id for member in channel.members if not member.bot}
         live.ever_joined = bool(present) or bool(live.minutes)
@@ -1252,19 +1316,19 @@ class GroupFinderCog(commands.Cog):
         self, interaction: discord.Interaction[SideQuestBot], config: GuildConfigSchema
     ) -> discord.CategoryChannel | None:
         guild = interaction.guild
-        lfg_channel_id = config.lfg_channel_id
-        if guild is None or lfg_channel_id is None:
+        if guild is None or config.lfg_channel_id is None:
             await interaction.followup.send("Group voice isn't set up on this server.", ephemeral=True)
             return None
-        lfg_channel = guild.get_channel(lfg_channel_id)
-        if not isinstance(lfg_channel, discord.TextChannel) or lfg_channel.category is None:
+        category = _lfg_category_channel(guild, config)
+        if category is None:
             await interaction.followup.send("The #lfg channel needs a category; ask an officer.", ephemeral=True)
             return None
-        return lfg_channel.category
+        return category
 
-    async def _create_group(
+    async def _open_group(
         self,
-        interaction: discord.Interaction[SideQuestBot],
+        guild: discord.Guild,
+        member: discord.Member,
         *,
         kind: EventKind,
         category: discord.CategoryChannel,
@@ -1272,11 +1336,13 @@ class GroupFinderCog(commands.Cog):
         event_id: UUID | None,
         display_name: str | None,
         pug: bool = False,
-    ) -> None:
-        guild = interaction.guild
-        member = interaction.user
-        if guild is None or not isinstance(member, discord.Member):
-            return
+        hold_until: datetime | None = None,
+    ) -> LiveGroup | str:
+        """Create the channel, (for a PUG group) its role and invite, and the API session.
+
+        Shared by the interaction spawn flow and the soft-reserve poll loop. Returns the new :class:`LiveGroup`, or a
+        user-facing failure message on error (nothing is left half-created).
+        """
         cap = GROUP_KIND_DEFAULT_CAP[kind]
         try:
             channel = await guild.create_voice_channel(
@@ -1286,10 +1352,7 @@ class GroupFinderCog(commands.Cog):
                 reason=f"LFG: {member} started a {GROUP_KIND_LABELS[kind]} group",
             )
         except discord.Forbidden:
-            await interaction.followup.send(
-                "I can't create voice channels here; ask an officer to check my permissions.", ephemeral=True
-            )
-            return
+            return "I can't create voice channels here; ask an officer to check my permissions."
         with contextlib.suppress(discord.HTTPException):
             await channel.edit(sync_permissions=True)
         pug_extras: tuple[discord.Role, str] | None = None
@@ -1299,12 +1362,10 @@ class GroupFinderCog(commands.Cog):
             if pug_extras is None:
                 with contextlib.suppress(discord.HTTPException):
                     await channel.delete(reason="Failed to set up PUG group")
-                await interaction.followup.send(
+                return (
                     "Couldn't set up the PUG group — I may be missing Manage Roles or Create Invite; "
-                    "try again shortly or ask an officer to check my permissions.",
-                    ephemeral=True,
+                    "try again shortly or ask an officer to check my permissions."
                 )
-                return
         pug_role, invite_code = pug_extras if pug_extras is not None else (None, None)
         try:
             session = await self.bot.api.create_group(
@@ -1318,6 +1379,7 @@ class GroupFinderCog(commands.Cog):
                     event_id=event_id,
                     name=display_name,
                     pug_role_id=str(pug_role.id) if pug_role is not None else None,
+                    hold_until=hold_until,
                 ),
             )
         except APIError:
@@ -1330,8 +1392,7 @@ class GroupFinderCog(commands.Cog):
             if invite_code is not None:
                 with contextlib.suppress(discord.HTTPException):
                     await self.bot.http.delete_invite(invite_code, reason="Failed to record group session")
-            await interaction.followup.send("Couldn't reach the guild records; try again shortly.", ephemeral=True)
-            return
+            return "Couldn't reach the guild records; try again shortly."
         live = LiveGroup(
             session_id=session.id,
             guild_id=guild.id,
@@ -1349,28 +1410,60 @@ class GroupFinderCog(commands.Cog):
             started_at=session.started_at,
             pug_role_id=pug_role.id if pug_role is not None else None,
             invite_code=invite_code,
+            hold_until=hold_until,
         )
         live.empty_since = datetime.now(UTC)
         self._groups[session.id] = live
         await self._post_owner_controls(channel, live)
         await self._refresh_card(guild, live)
-        join_url = f"https://discord.com/channels/{guild.id}/{channel.id}"
+        return live
+
+    async def _create_group(
+        self,
+        interaction: discord.Interaction[SideQuestBot],
+        *,
+        kind: EventKind,
+        category: discord.CategoryChannel,
+        name: str,
+        event_id: UUID | None,
+        display_name: str | None,
+        pug: bool = False,
+    ) -> None:
+        guild = interaction.guild
+        member = interaction.user
+        if guild is None or not isinstance(member, discord.Member):
+            return
+        result = await self._open_group(
+            guild,
+            member,
+            kind=kind,
+            category=category,
+            name=name,
+            event_id=event_id,
+            display_name=display_name,
+            pug=pug,
+        )
+        if isinstance(result, str):
+            await interaction.followup.send(result, ephemeral=True)
+            return
+        live = result
+        join_url = f"https://discord.com/channels/{guild.id}/{live.channel_id}"
         if event_id is not None:
-            await interaction.followup.send(f"Opened {channel.mention}: {join_url}", ephemeral=True)
+            await interaction.followup.send(f"Opened <#{live.channel_id}>: {join_url}", ephemeral=True)
             return
         if pug:
             await interaction.followup.send(
-                f"{KIND_EMOJI[kind]} {channel.mention} is yours. Share this invite link with outside players — "
+                f"{KIND_EMOJI[kind]} <#{live.channel_id}> is yours. Share this invite link with outside players — "
                 f"they'll see only this group and #sign-the-ledger: {live.invite_url}",
                 ephemeral=True,
             )
             return
         view = discord.ui.View(timeout=180)
         view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="Join", url=join_url))
-        view.add_item(_DetailsButton(self, session.id, kind))
+        view.add_item(_DetailsButton(self, live.session_id, kind))
         await interaction.followup.send(
-            f"{KIND_EMOJI[kind]} {channel.mention} is yours. Hop in, or **Add details** first: a name, a note, the "
-            "roles you need, and who to ping. All optional.",
+            f"{KIND_EMOJI[kind]} <#{live.channel_id}> is yours. Hop in, or **Add details** first: a name, a note, "
+            "the roles you need, and who to ping. All optional.",
             view=view,
             ephemeral=True,
         )
@@ -1921,7 +2014,7 @@ class GroupFinderCog(commands.Cog):
             if channel is None:
                 await self._teardown(guild, live, reason=GroupEndReason.LOST)
                 continue
-            if should_tear_down(live.empty_since, now):
+            if should_tear_down(live.empty_since, now, hold_until=live.hold_until):
                 reason = GroupEndReason.EMPTY if live.ever_joined else GroupEndReason.UNJOINED
                 await self._teardown(guild, live, reason=reason)
 
@@ -2050,6 +2143,125 @@ class GroupFinderCog(commands.Cog):
     @_pug_sweep.before_loop
     async def _before_pug_sweep(self) -> None:
         await self.bot.wait_until_ready()
+
+    # --- Soft reserves one-click Discord group ----------------------------------------------------------------
+
+    @tasks.loop(seconds=SOFTRES_POLL_INTERVAL_SECONDS)
+    async def _softres_poll_loop(self) -> None:
+        for guild in list(self.bot.guilds):
+            if guild.id in self._softres_not_site_guild_ids:
+                continue
+            try:
+                requests = await self.bot.api.list_softres_discord_requests(guild.id)
+            except NotFoundError:
+                logger.info("Guild %s is not the site guild; no longer polling softres Discord requests", guild.id)
+                self._softres_not_site_guild_ids.add(guild.id)
+                continue
+            except APIError:
+                # Must not escape: an unhandled exception stops a tasks.loop for good. Retried next tick.
+                logger.warning("Softres Discord request poll failed for guild %s", guild.id, exc_info=True)
+                continue
+            for request in requests:
+                if request.code in self._softres_inflight:
+                    continue
+                if self._softres_handled.get(request.code) == request.requested_at:
+                    continue
+                self._softres_inflight.add(request.code)
+                try:
+                    await self._handle_softres_request(guild, request)
+                finally:
+                    self._softres_inflight.discard(request.code)
+                    self._softres_handled[request.code] = request.requested_at
+            self._prune_softres_handled({request.code for request in requests})
+
+    def _prune_softres_handled(self, pending_codes: set[str]) -> None:
+        """Forget handled codes the site no longer lists (acked, or stale), keeping the map small."""
+        for code in [code for code in self._softres_handled if code not in pending_codes]:
+            del self._softres_handled[code]
+
+    @_softres_poll_loop.before_loop
+    async def _before_softres_poll_loop(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def _handle_softres_request(self, guild: discord.Guild, request: SoftresDiscordRequest) -> None:
+        """Open the group (or fail) for one pending request, then ack it. Never raises: the loop must survive it."""
+        try:
+            ack = await self._open_softres_group(guild, request)
+        except Exception:
+            logger.exception("Unhandled error opening a Discord group for softres sheet %s", request.code)
+            ack = SoftresDiscordAck(ok=False, error="Something went wrong opening the group; try again.")
+        try:
+            await self.bot.api.ack_softres_discord_request(guild.id, request.code, ack)
+        except APIError:
+            # The site reads a still-``requested`` sheet older than 10 minutes as failed and lets the leader retry;
+            # a group already created here is left running (its owner can still use it from Discord).
+            logger.warning("Failed to ack softres Discord request %s", request.code, exc_info=True)
+
+    async def _open_softres_group(self, guild: discord.Guild, request: SoftresDiscordRequest) -> SoftresDiscordAck:
+        member = await self._resolve_softres_member(guild, request.requester_discord_id)
+        if member is None:
+            return SoftresDiscordAck(ok=False, error=SOFTRES_NOT_IN_SERVER_MESSAGE)
+        config = await self.bot.configs.get(guild.id)
+        category = _lfg_category_channel(guild, config)
+        setup_error = _softres_setup_error(category, config.pug_role_id)
+        if setup_error is not None or category is None:
+            return SoftresDiscordAck(ok=False, error=setup_error)
+        kind = EventKind.RAID
+        now = datetime.now(UTC)
+        hold_until = softres_hold_until(request.starts_at, now)
+        async with self._spawn_lock:
+            await self._ensure_recovered(guild)
+            if len([live for live in self._groups.values() if live.guild_id == guild.id]) >= MAX_LIVE_GROUPS:
+                return SoftresDiscordAck(
+                    ok=False, error=f"{MAX_LIVE_GROUPS} groups are already live; try again shortly."
+                )
+            prefix = f"{PUG_PREFIX}-{GROUP_KIND_PREFIX[kind]}"
+            number = allocate_group_number(extract_taken_numbers(self._taken_names(category), prefix))
+            name = pug_channel_name(kind, number)
+            result = await self._open_group(
+                guild,
+                member,
+                kind=kind,
+                category=category,
+                name=name,
+                event_id=None,
+                display_name=request.title[:MAX_GROUP_NAME_LENGTH],
+                pug=True,
+                hold_until=hold_until,
+            )
+        if isinstance(result, str):
+            return SoftresDiscordAck(ok=False, error=result)
+        live = result
+        await self._post_softres_message(guild, live, request, member)
+        return SoftresDiscordAck(
+            ok=True, invite_url=live.invite_url, channel_id=str(live.channel_id), session_id=live.session_id
+        )
+
+    @staticmethod
+    async def _resolve_softres_member(guild: discord.Guild, discord_id: str) -> discord.Member | None:
+        """``discord_id``'s member in ``guild`` (cache then fetch), or ``None`` if they're not in it."""
+        member_id = int(discord_id)
+        member = guild.get_member(member_id)
+        if member is not None:
+            return member
+        try:
+            return await guild.fetch_member(member_id)
+        except discord.HTTPException:
+            return None
+
+    async def _post_softres_message(
+        self, guild: discord.Guild, live: LiveGroup, request: SoftresDiscordRequest, member: discord.Member
+    ) -> None:
+        channel = guild.get_channel(live.channel_id)
+        if not isinstance(channel, discord.VoiceChannel):
+            return
+        try:
+            await channel.send(
+                softres_group_message(request, member.mention),
+                allowed_mentions=discord.AllowedMentions(users=[member]),
+            )
+        except discord.HTTPException:
+            logger.warning("Failed to post softres group message in channel %s", channel.id, exc_info=True)
 
     async def _sweep_pug_member(
         self,

@@ -88,6 +88,8 @@ from sidequest_common.schemas import (
     SignupNoticeAck,
     SignupNoticesPage,
     SignupUpsert,
+    SoftresDiscordAck,
+    SoftresDiscordRequest,
     VoicePresenceReport,
     VoiceXPRequest,
     WeeklyBoardEvent,
@@ -120,6 +122,7 @@ _ACHIEVEMENT_CATEGORIES = TypeAdapter(list[AchievementCategoryTree])
 _QUEST_SEARCH_RESULTS = TypeAdapter(list[QuestSearchResult])
 _BEASTS = TypeAdapter(list[BeastSchema])
 _BEAST_FAMILIES = TypeAdapter(list[BeastFamilySchema])
+_SOFTRES_DISCORD_REQUESTS = TypeAdapter(list[SoftresDiscordRequest])
 
 
 class ItemSummary(BaseModel):
@@ -1248,6 +1251,23 @@ class SideQuestAPI:
         """Delete transcripts of sessions ended more than the retention window ago. Called once a day."""
         data = await self._request("POST", f"{self._guild(guild_id)}/groups/purge")
         return _parse(GroupTranscriptPurge.model_validate, data)
+
+    # --- Soft reserves Discord groups
+
+    async def list_softres_discord_requests(self, guild_id: int) -> list[SoftresDiscordRequest]:
+        """Sheets whose manager requested a one-click Discord PUG group, awaiting an ack, oldest first.
+
+        Raises ``NotFoundError`` for any guild that isn't the SideQuest server.
+        """
+        data = await self._request("GET", f"{self._guild(guild_id)}/softres/discord-requests")
+        return _parse(_SOFTRES_DISCORD_REQUESTS.validate_python, data)
+
+    async def ack_softres_discord_request(self, guild_id: int, code: str, ack: SoftresDiscordAck) -> None:
+        """Record the bot's PUG group creation result for a sheet's Discord request.
+
+        Raises ``NotFoundError`` (unknown code) or ``APIError`` (409, already acked).
+        """
+        await self._request("POST", f"{self._guild(guild_id)}/softres/discord-requests/{code}", body=ack)
 
     # --- Items
 

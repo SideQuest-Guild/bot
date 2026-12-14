@@ -8,8 +8,8 @@ characters was already in the in-game guild when they signed in) posts with its 
 status saying so, instead of "Guest". Also pulls posted notices that were confirmed since (e.g. on the site, or
 automatically from the roster) and edits their message to say so, so officers reading the channel never see a
 stale "Guest" notice for someone already on the roster. Clicking Approve re-checks the clicker holds a
-``WEB_GM_ROLE_IDS`` role, then confirms the notice's member (by site member id) through the same roster-
-confirmation the GM console uses, with the clicker's Discord id as the acting GM, and edits the message in place.
+``WEB_OFFICER_ROLE_IDS`` role, then confirms the notice's member (by site member id) through the same roster-
+confirmation the GM console uses, with the clicker's Discord id as the acting officer, and edits the message in place.
 """
 
 import logging
@@ -42,13 +42,13 @@ CUSTOM_ID_RE: Final = re.compile(r"^sq:sn:approve:(?P<member_id>\d+)$")
 STATUS_FIELD_NAME = "Status"
 CHARACTERS_FIELD_NAME = "Characters"
 FIELD_VALUE_MAX = 1024  # Discord's embed field value limit
-GUEST_STATUS_TEXT = "Guest until a Quest Master approves."
+GUEST_STATUS_TEXT = "Guest until an officer approves."
 CONFIRMED_FROM_ROSTER_TEXT = "Confirmed automatically from the Battle.net guild roster."
 
 
 @lru_cache(maxsize=1)
 def _web_settings() -> WebSettings:
-    """``WebSettings`` (``WEB_*`` env vars), shared with the API: ``BASE_URL`` and ``GM_ROLE_IDS``."""
+    """``WebSettings`` (``WEB_*`` env vars), shared with the API: ``BASE_URL`` and ``OFFICER_ROLE_IDS``."""
     return WebSettings()
 
 
@@ -79,9 +79,9 @@ def more_info_url(base_url: str, member_id: int) -> str:
     return f"{base_url.rstrip('/')}/officers/#members?member={member_id}"
 
 
-def clicker_is_gm(role_ids: set[int], gm_role_ids: list[int]) -> bool:
-    """Whether a Discord member holding ``role_ids`` may approve a signup notice."""
-    return bool(set(gm_role_ids) & role_ids)
+def holds_any_role(role_ids: set[int], allowed_role_ids: list[int]) -> bool:
+    """Whether a Discord member holding ``role_ids`` holds any of ``allowed_role_ids``."""
+    return bool(set(allowed_role_ids) & role_ids)
 
 
 def characters_text(characters: list[str]) -> str:
@@ -161,13 +161,13 @@ class SignupApproveButton(discord.ui.DynamicItem[discord.ui.Button], template=CU
         return cls(int(match["member_id"]), disabled=getattr(item, "disabled", False))
 
     async def callback(self, interaction: discord.Interaction[SideQuestBot]) -> None:
-        """Re-check the clicker is a GM, confirm the member on the roster, then edit the message in place."""
+        """Re-check the clicker is an officer, confirm the member on the roster, then edit the message in place."""
         await interaction.response.defer(ephemeral=True, thinking=False)
         guild = interaction.guild
         if guild is None or not isinstance(interaction.user, discord.Member):
             return
-        if not clicker_is_gm({role.id for role in interaction.user.roles}, _web_settings().GM_ROLE_IDS):
-            await interaction.followup.send("Only Quest Masters can approve.", ephemeral=True)
+        if not holds_any_role({role.id for role in interaction.user.roles}, _web_settings().OFFICER_ROLE_IDS):
+            await interaction.followup.send("Only officers can approve.", ephemeral=True)
             return
         bot = interaction.client
         request = ConfirmByDiscordRequest(
@@ -210,7 +210,7 @@ class SignupNoticesCog(commands.Cog):
 
     signups_group = app_commands.Group(
         name="signups",
-        description="Configure where new-signup notices post for Quest Masters to approve.",
+        description="Configure where new-signup notices post for officers to approve.",
         guild_only=True,
         default_permissions=discord.Permissions(manage_guild=True),
     )
@@ -288,7 +288,7 @@ class SignupNoticesCog(commands.Cog):
             return
         if not message.embeds:
             return
-        who = resolution.confirmed_by or "a Quest Master"
+        who = resolution.confirmed_by or "an officer"
         status_text = (
             CONFIRMED_FROM_ROSTER_TEXT if resolution.confirmed_from_roster else f"Approved on the site by {who}"
         )
@@ -323,7 +323,7 @@ class SignupNoticesCog(commands.Cog):
             guild.id, GuildConfigUpdate(signup_notice_channel_id=channel.id if channel else None)
         )
         message = (
-            f"New signups will post in {channel.mention} for Quest Masters to approve."
+            f"New signups will post in {channel.mention} for officers to approve."
             if channel
             else "Signup notices disabled."
         )

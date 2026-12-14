@@ -1149,7 +1149,7 @@ class TestConfirmDiscordMember:
         interaction.followup.send.assert_awaited_once()
         assert "isn't the site's guild" in interaction.followup.send.await_args.args[0]
 
-    async def test_forbidden_tells_the_clicker_they_arent_a_quest_master(self) -> None:
+    async def test_forbidden_tells_the_clicker_they_arent_an_officer(self) -> None:
         guild = _fake_guild()
         target = _fake_member(55, role_ids=[])
         target.guild = guild
@@ -1163,7 +1163,7 @@ class TestConfirmDiscordMember:
         await cog.confirm_discord_member(interaction, target, clicker)
 
         interaction.followup.send.assert_awaited_once()
-        assert "quest master" in interaction.followup.send.await_args.args[0].lower()
+        assert "only officers" in interaction.followup.send.await_args.args[0].lower()
 
     async def test_other_api_error_logged_and_reported(self, caplog: pytest.LogCaptureFixture) -> None:
         guild = _fake_guild()
@@ -1185,7 +1185,7 @@ class TestConfirmDiscordMember:
 
 
 class TestConfirmInGuildContextMenu:
-    """The ``Confirm in guild`` context-menu command: client-side bot/self/GM checks before delegating."""
+    """The ``Confirm in guild`` context-menu command: client-side bot/self/officer checks before delegating."""
 
     @staticmethod
     def _interaction(*, clicker: Mock) -> Mock:
@@ -1219,7 +1219,7 @@ class TestConfirmInGuildContextMenu:
         interaction.followup.send.assert_awaited_once()
         assert "pick another" in interaction.followup.send.await_args.args[0].lower()
 
-    async def test_rejects_a_non_gm_clicker(self) -> None:
+    async def test_rejects_a_non_officer_clicker(self) -> None:
         clicker = Mock(spec=discord.Member)
         clicker.id = 1
         clicker.bot = False
@@ -1228,15 +1228,15 @@ class TestConfirmInGuildContextMenu:
         target.id = 2
         target.bot = False
         interaction = self._interaction(clicker=clicker)
-        settings = SimpleNamespace(GM_ROLE_IDS=[999])
+        settings = SimpleNamespace(OFFICER_ROLE_IDS=[999])
 
         with patch.object(link_roles_module, "_web_settings", return_value=settings):
             await link_roles_module.confirm_in_guild.callback(interaction, target)
 
         interaction.followup.send.assert_awaited_once()
-        assert "quest master" in interaction.followup.send.await_args.args[0].lower()
+        assert "only officers" in interaction.followup.send.await_args.args[0].lower()
 
-    async def test_gm_clicker_delegates_to_the_cog(self) -> None:
+    async def test_officer_clicker_delegates_to_the_cog(self) -> None:
         gm_role_id = 10
         clicker = Mock(spec=discord.Member)
         clicker.id = 1
@@ -1249,7 +1249,7 @@ class TestConfirmInGuildContextMenu:
         cog = LinkRolesCog.__new__(LinkRolesCog)
         cog.confirm_discord_member = AsyncMock()
         interaction.client.get_cog.return_value = cog
-        settings = SimpleNamespace(GM_ROLE_IDS=[gm_role_id])
+        settings = SimpleNamespace(OFFICER_ROLE_IDS=[gm_role_id])
 
         with patch.object(link_roles_module, "_web_settings", return_value=settings):
             await link_roles_module.confirm_in_guild.callback(interaction, target)

@@ -14,7 +14,7 @@ from sidequest_bot.plugins.signup_notices import (
     build_custom_id,
     build_notice_embed,
     build_notice_view,
-    clicker_is_gm,
+    holds_any_role,
     more_info_url,
     parse_custom_id,
 )
@@ -71,15 +71,15 @@ class TestMoreInfoUrl:
         )
 
 
-class TestClickerIsGm:
-    def test_holds_gm_role(self) -> None:
-        assert clicker_is_gm({10, 20}, [20, 30]) is True
+class TestHoldsAnyRole:
+    def test_holds_an_allowed_role(self) -> None:
+        assert holds_any_role({10, 20}, [20, 30]) is True
 
-    def test_lacks_gm_role(self) -> None:
-        assert clicker_is_gm({10}, [20, 30]) is False
+    def test_lacks_every_allowed_role(self) -> None:
+        assert holds_any_role({10}, [20, 30]) is False
 
-    def test_no_configured_gm_roles(self) -> None:
-        assert clicker_is_gm({10}, []) is False
+    def test_no_configured_roles(self) -> None:
+        assert holds_any_role({10}, []) is False
 
 
 class TestBuildNoticeEmbed:
@@ -165,7 +165,7 @@ class TestApproveCallback:
         interaction.response.defer = AsyncMock()
         interaction.followup.send = AsyncMock()
         interaction.client.api.confirm_roster_from_notice = AsyncMock()
-        settings = SimpleNamespace(GM_ROLE_IDS=[gm_role_id], BASE_URL="https://example.test")
+        settings = SimpleNamespace(OFFICER_ROLE_IDS=[gm_role_id], BASE_URL="https://example.test")
 
         with patch.object(signup_notices, "_web_settings", return_value=settings):
             await SignupApproveButton(77).callback(interaction)

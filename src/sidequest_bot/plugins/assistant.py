@@ -27,7 +27,7 @@ from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluate
 from sidequest_bot.lib.embeds import Colors, make_embed, truncate, user_line
 from sidequest_bot.lib.llm import ChatClient, LLMError, ToolCall, Usage
 from sidequest_bot.lib.roles import configure_block_reason, grant_block_reason
-from sidequest_bot.plugins.signup_notices import clicker_is_gm
+from sidequest_bot.plugins.signup_notices import holds_any_role
 from sidequest_common.settings import WebSettings
 
 logger = logging.getLogger(__name__)
@@ -894,7 +894,7 @@ class PlanView(discord.ui.View):
         self._handled = False
 
     def _is_gm(self, member: discord.Member) -> bool:
-        return clicker_is_gm({role.id for role in member.roles}, self.gm_role_ids)
+        return holds_any_role({role.id for role in member.roles}, self.gm_role_ids)
 
     @discord.ui.button(label="Approve", style=discord.ButtonStyle.success)
     async def approve(self, interaction: discord.Interaction[SideQuestBot], _button: discord.ui.Button[Any]) -> None:
@@ -978,7 +978,7 @@ class AssistantCog(commands.Cog):
             return
         if not mentions_bot(message, me.id):
             return
-        if not clicker_is_gm({role.id for role in author.roles}, self.gm_role_ids):
+        if not holds_any_role({role.id for role in author.roles}, self.gm_role_ids):
             return
         if author.id in self._busy:
             await self._reply(message, BUSY)

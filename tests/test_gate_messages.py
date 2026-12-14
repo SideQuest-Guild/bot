@@ -1,5 +1,6 @@
 """Unit tests for the gate layout messages plugin: rendering, sync, and the manual review request flow."""
 
+import importlib.util
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +19,6 @@ from sidequest_bot.plugins.gate_messages import (
     build_ledger_view,
     build_review_embed,
 )
-from sidequest_bot.plugins.link_roles import LinkRolesCog
 from sidequest_common.schemas import MemberLink
 from tests import fakes
 from tests.fakes import named, sidequest_server
@@ -318,30 +318,38 @@ class TestHandleReviewSubmit:
 
 
 class TestGateConfirmButton:
-    async def test_rejects_non_gm_clicker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_rejects_non_officer_clicker(self, monkeypatch: pytest.MonkeyPatch) -> None:
         guild, _config = _server()
-        clicker = _member(600, [guild.roles[0]])  # no GM role
+        clicker = _member(600, [guild.roles[0]])  # no officer role
         interaction = Mock()
         interaction.response.defer = AsyncMock()
         interaction.guild = guild
         interaction.user = clicker
         interaction.followup.send = AsyncMock()
-        monkeypatch.setattr(gate_messages, "_web_settings", lambda: SimpleNamespace(GM_ROLE_IDS=[999999]))
+        monkeypatch.setattr(gate_messages, "_web_settings", lambda: SimpleNamespace(OFFICER_ROLE_IDS=[999999]))
 
         await GateConfirmButton(999).callback(interaction)
 
         interaction.followup.send.assert_awaited_once()
-        assert "quest master" in interaction.followup.send.await_args.args[0].lower()
+        assert "only officers" in interaction.followup.send.await_args.args[0].lower()
         interaction.client.get_cog.assert_not_called()
 
-    async def test_gm_calls_confirm_path_and_marks_message_resolved(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_officer_calls_confirm_path_and_marks_message_resolved(self, monkeypatch: pytest.MonkeyPatch) -> None:
         guild, _config = _server()
         quest_master = named(guild.roles, "Quest Master")
-        clicker = _member(601, [guild.roles[0], quest_master])
+        quest_guide = named(guild.roles, "Quest Guide")
+        clicker = _member(601, [guild.roles[0], quest_guide])
         target = _member(602, [guild.roles[0]])
         guild.get_member.side_effect = lambda mid: target if mid == 602 else None
         member_link = MemberLink(discord_id=602, battlenet_linked=False, roster_confirmed=True, signed_in=False)
-        link_cog = LinkRolesCog.__new__(LinkRolesCog)
+        # The cog as the bot really loads it: load_extension executes link_roles afresh, so its LinkRolesCog is not
+        # the class gate_messages saw when it imported link_roles first.
+        spec = importlib.util.find_spec("sidequest_bot.plugins.link_roles")
+        assert spec is not None
+        assert spec.loader is not None
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        link_cog = loaded.LinkRolesCog.__new__(loaded.LinkRolesCog)
         link_cog.confirm_discord_member = AsyncMock(return_value=member_link)
         message = MagicMock(spec=discord.Message)
         message.embeds = [build_review_embed(target, "Nox Zul", None)]
@@ -357,7 +365,11 @@ class TestGateConfirmButton:
             return link_cog if name == "LinkRolesCog" else None
 
         interaction.client.get_cog.side_effect = get_cog
-        monkeypatch.setattr(gate_messages, "_web_settings", lambda: SimpleNamespace(GM_ROLE_IDS=[quest_master.id]))
+        monkeypatch.setattr(
+            gate_messages,
+            "_web_settings",
+            lambda: SimpleNamespace(OFFICER_ROLE_IDS=[quest_master.id, quest_guide.id]),
+        )
 
         await GateConfirmButton(602).callback(interaction)
 
@@ -384,7 +396,7 @@ class TestGateConfirmButton:
         interaction.user = clicker
         interaction.message = message
         interaction.followup.send = AsyncMock()
-        monkeypatch.setattr(gate_messages, "_web_settings", lambda: SimpleNamespace(GM_ROLE_IDS=[quest_master.id]))
+        monkeypatch.setattr(gate_messages, "_web_settings", lambda: SimpleNamespace(OFFICER_ROLE_IDS=[quest_master.id]))
 
         await GateConfirmButton(604).callback(interaction)
 
@@ -405,7 +417,7 @@ class TestGateConfirmButton:
         interaction.user = clicker
         interaction.message = message
         interaction.followup.send = AsyncMock()
-        monkeypatch.setattr(gate_messages, "_web_settings", lambda: SimpleNamespace(GM_ROLE_IDS=[quest_master.id]))
+        monkeypatch.setattr(gate_messages, "_web_settings", lambda: SimpleNamespace(OFFICER_ROLE_IDS=[quest_master.id]))
 
         await GateConfirmButton(606).callback(interaction)
 

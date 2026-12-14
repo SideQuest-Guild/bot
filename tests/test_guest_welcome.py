@@ -66,7 +66,7 @@ class TestBuildGuestWelcomeEmbed:
     def test_mentions_guest_status_and_class_post_and_events(self) -> None:
         embed = build_guest_welcome_embed(_fake_member())
         assert "guest" in embed.description.lower()
-        assert "Quest Master" in embed.description
+        assert "an officer will confirm you" in embed.description
         assert "the **Choose your class** post in #class-halls" in embed.description
         assert "https://sidequest-guild.com/events/" in embed.description
 

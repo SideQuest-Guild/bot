@@ -83,7 +83,7 @@ def build_guest_welcome_embed(member: discord.Member, recruiting: Recruiting | N
     """
     description = (
         f"Hey {member.display_name}, welcome! You're in as a guest for now. Link Battle.net with a character "
-        f"already in the guild and you're confirmed automatically; otherwise a Quest Master will confirm you soon."
+        f"already in the guild and you're confirmed automatically; otherwise an officer will confirm you soon."
         f"\n\n"
         f"Head to {_class_chooser_mention(member.guild)} to pick a class role, and keep an eye on "
         f"{EVENTS_URL} for upcoming raids and events."

@@ -18,7 +18,7 @@ lives there.
 - **Roles from the website.** Sign in on the website and you get *Signed the Ledger*. Link Battle.net and you get
   *Battle-Tagged*. When you're confirmed in the guild in game, you get *New Arrival* and the guild channels open.
   Linking Battle.net confirms you by itself once one of your characters is on the guild roster (the bot checks every
-  30 minutes); otherwise a Quest Master confirms you. Until you sign in or are confirmed you hold *At the Gate* and
+  30 minutes); otherwise an officer confirms you. Until you sign in or are confirmed you hold *At the Gate* and
   see only the sign-in channel.
 - **Guild ranks follow the game.** Promote or demote someone in game and their Discord rank role follows: the bot
   reads each member's rank from the Battle.net guild roster (synced every 30 minutes) and, once a minute, gives them
@@ -31,12 +31,12 @@ lives there.
 - **Named after your character.** The first time the site knows one of your characters on the guild roster, the bot
   sets your server nickname to the one you joined the guild on, if you don't have a nickname yet. It does this once:
   change it whenever you like. Members who were already here before this aren't renamed.
-- **Confirm in guild.** For someone who won't sign in on the website: a Quest Master right-clicks them, then Apps,
-  then **Confirm in guild**, or approves a request posted from the gate (below). They get *New Arrival* without
-  *Signed the Ledger*.
+- **Confirm in guild.** For someone who won't sign in on the website: an officer (Quest Master or Quest Guide)
+  right-clicks them, then Apps, then **Confirm in guild**, or approves a request posted from the gate (below). They
+  get *New Arrival* without *Signed the Ledger*.
 - **The gate.** `#sign-the-ledger` and `#guest-chat` explain how to get in and link to the site. Someone who'll
   never sign in can press **I'd rather not sign in** in `#sign-the-ledger`, give their character name, and a
-  request lands in `#officer-chat` with a **Confirm in guild** button for a Quest Master.
+  request lands in `#officer-chat` with a **Confirm in guild** button for an officer.
 - **A welcome DM** when you first sign in, and a pinned **Start here** button in `#guest-chat` that shows it again.
 - **Levels.** XP comes from four places:
   - **Chat:** 15 to 25 XP per message, at most once a minute.
@@ -209,7 +209,7 @@ Server Settings, Integrations. Settings are saved in the API and apply at once.
 | `/lootlog channel` | Manage Server | Picks where council loot decisions are posted. |
 | `/announcements channel` | Manage Server | Picks where announcements from the game and the website are posted. |
 | `/foreverfeed channel` | Manage Server | Picks where WoW: Forever news from Blizzard and Wowhead is posted. A new channel gets the latest three first. |
-| `/signups channel` | Manage Server | Picks where new sign-ins are posted, each with an **Approve** button for Quest Masters. |
+| `/signups channel` | Manage Server | Picks where new sign-ins are posted, each with an **Approve** button for officers. |
 | `/guestwelcome post <channel>` | Manage Server | Posts and pins the **Start here** button. |
 | `/linkroles site`, `battlenet`, `gate`, `roster` | Manage Server | Picks the four roles that come from the website. |
 | `/away role <role>` | Manage Server | Picks the away role. |

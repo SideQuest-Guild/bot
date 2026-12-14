@@ -31,11 +31,11 @@ from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluate
 from sidequest_bot.lib.channel_sync import find_text_channel
 from sidequest_bot.lib.embeds import Colors, make_embed, truncate, user_line
 from sidequest_bot.plugins.characters import CHARACTER_PAGE_URL, resolve_slug
-from sidequest_bot.plugins.link_roles import LinkRolesCog
-from sidequest_bot.plugins.signup_notices import clicker_is_gm
+from sidequest_bot.plugins.signup_notices import holds_any_role
 from sidequest_common.settings import WebSettings
 
 if TYPE_CHECKING:
+    from sidequest_bot.plugins.link_roles import LinkRolesCog
     from sidequest_common.schemas import GuildConfigSchema, MemberLink
 
 logger = logging.getLogger(__name__)
@@ -68,13 +68,13 @@ CONFIRM_CUSTOM_ID_RE: Final = re.compile(r"^sq:gate:confirm:(?P<discord_id>\d+)$
 REVIEW_COOLDOWN_SECONDS = 600
 
 STATUS_FIELD_NAME = "Status"
-PENDING_STATUS_TEXT = "Awaiting a Quest Master to confirm in guild."
+PENDING_STATUS_TEXT = "Awaiting an officer to confirm in guild."
 LEFT_SERVER_STATUS_TEXT = "They left the server before being confirmed."
 
 
 @lru_cache(maxsize=1)
 def _web_settings() -> WebSettings:
-    """``WebSettings`` (``WEB_*`` env vars), shared with the API: ``GUILD_ID`` and ``GM_ROLE_IDS``."""
+    """``WebSettings`` (``WEB_*`` env vars), shared with the API: ``GUILD_ID`` and ``OFFICER_ROLE_IDS``."""
     return WebSettings()
 
 
@@ -370,7 +370,7 @@ class GateReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=REVIE
 
 
 class GateConfirmButton(discord.ui.DynamicItem[discord.ui.Button], template=CONFIRM_CUSTOM_ID_RE):
-    """Persistent **Confirm in guild** button on one member's review request; re-checks the clicker is a GM."""
+    """Persistent **Confirm in guild** button on one member's review request; re-checks the clicker is an officer."""
 
     def __init__(self, discord_id: int, *, disabled: bool = False) -> None:
         super().__init__(
@@ -391,14 +391,14 @@ class GateConfirmButton(discord.ui.DynamicItem[discord.ui.Button], template=CONF
         return cls(int(match["discord_id"]), disabled=getattr(item, "disabled", False))
 
     async def callback(self, interaction: discord.Interaction[SideQuestBot]) -> None:
-        """Re-check the clicker is a GM, confirm the target on the roster, then edit the request message in place."""
+        """Re-check the clicker is an officer, confirm the target on the roster, then edit the request in place."""
         await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
         clicker = interaction.user
         if guild is None or not isinstance(clicker, discord.Member):
             return
-        if not clicker_is_gm({role.id for role in clicker.roles}, _web_settings().GM_ROLE_IDS):
-            await interaction.followup.send("Only Quest Masters can confirm members.", ephemeral=True)
+        if not holds_any_role({role.id for role in clicker.roles}, _web_settings().OFFICER_ROLE_IDS):
+            await interaction.followup.send("Only officers can confirm members.", ephemeral=True)
             return
         message = interaction.message
         status = _embed_field(message.embeds[0], STATUS_FIELD_NAME) if message is not None and message.embeds else None
@@ -410,8 +410,10 @@ class GateConfirmButton(discord.ui.DynamicItem[discord.ui.Button], template=CONF
             await self._mark_resolved(message, LEFT_SERVER_STATUS_TEXT)
             await interaction.followup.send("That member left the server.", ephemeral=True)
             return
-        cog = interaction.client.get_cog("LinkRolesCog")
-        if not isinstance(cog, LinkRolesCog):
+        # No isinstance check: load_extension re-executes a plugin module that another plugin already imported, so
+        # the loaded cog's class can be a different object than an imported LinkRolesCog.
+        cog = cast("LinkRolesCog | None", interaction.client.get_cog("LinkRolesCog"))
+        if cog is None:
             await interaction.followup.send("Confirmation isn't available right now.", ephemeral=True)
             return
         link = await cog.confirm_discord_member(interaction, target, clicker)

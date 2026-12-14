@@ -39,7 +39,7 @@ from sidequest_bot.lib.roles import grant_block_reason
 from sidequest_bot.plugins.guest_welcome import send_guest_welcome_dm
 from sidequest_bot.plugins.member_profiles import build_member_profile
 from sidequest_bot.plugins.roles_channel import resolve_role
-from sidequest_bot.plugins.signup_notices import clicker_is_gm
+from sidequest_bot.plugins.signup_notices import holds_any_role
 from sidequest_bot.plugins.welcome import autorole_block_reason, completed_screening
 from sidequest_common.schemas import DiscordRosterConfirmRequest, GuildConfigUpdate
 from sidequest_common.settings import WebSettings
@@ -67,7 +67,7 @@ def skips_ledger(roles: list[discord.Role]) -> bool:
 
 @lru_cache(maxsize=1)
 def _web_settings() -> WebSettings:
-    """``WebSettings`` (``WEB_*`` env vars), shared with the API: just ``GM_ROLE_IDS`` here."""
+    """``WebSettings`` (``WEB_*`` env vars), shared with the API: just ``OFFICER_ROLE_IDS`` here."""
     return WebSettings()
 
 
@@ -621,7 +621,7 @@ class LinkRolesCog(commands.Cog):
             return None
         except APIError as exc:
             if exc.status_code == HTTPStatus.FORBIDDEN:
-                await interaction.followup.send("Only Quest Masters can confirm members.", ephemeral=True)
+                await interaction.followup.send("Only officers can confirm members.", ephemeral=True)
                 return None
             logger.warning("Failed to confirm %s on the roster via Discord", target.id, exc_info=True)
             await interaction.followup.send("Couldn't reach the guild records; try again shortly.", ephemeral=True)
@@ -635,9 +635,9 @@ class LinkRolesCog(commands.Cog):
 @app_commands.context_menu(name="Confirm in guild")
 @app_commands.guild_only()
 async def confirm_in_guild(interaction: discord.Interaction[SideQuestBot], member: discord.Member) -> None:
-    """User context-menu command: a Quest Master confirms ``member`` on the roster without their ever signing in.
+    """User context-menu command: an officer confirms ``member`` on the roster without their ever signing in.
 
-    Checked twice: here against the clicker's live Discord roles (``WEB_GM_ROLE_IDS``), and again by the API
+    Checked twice: here against the clicker's live Discord roles (``WEB_OFFICER_ROLE_IDS``), and again by the API
     against its own record of the clicker's roles, the same defense-in-depth as the signup notice Approve button.
     """
     await interaction.response.defer(ephemeral=True, thinking=True)
@@ -645,8 +645,8 @@ async def confirm_in_guild(interaction: discord.Interaction[SideQuestBot], membe
     if member.bot or member.id == clicker.id or not isinstance(clicker, discord.Member):
         await interaction.followup.send("Pick another member.", ephemeral=True)
         return
-    if not clicker_is_gm({role.id for role in clicker.roles}, _web_settings().GM_ROLE_IDS):
-        await interaction.followup.send("Only Quest Masters can confirm members.", ephemeral=True)
+    if not holds_any_role({role.id for role in clicker.roles}, _web_settings().OFFICER_ROLE_IDS):
+        await interaction.followup.send("Only officers can confirm members.", ephemeral=True)
         return
     cog = interaction.client.get_cog("LinkRolesCog")
     if not isinstance(cog, LinkRolesCog):

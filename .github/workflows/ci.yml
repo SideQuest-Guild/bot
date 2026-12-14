@@ -62,7 +62,7 @@ jobs:
         run: uv sync --locked
 
       - name: Pytest
-        run: uv run --no-sync pytest -q -W error::DeprecationWarning
+        run: uv run --no-sync pytest -q -n auto -W error::DeprecationWarning
 
   docker:
     name: Docker image build

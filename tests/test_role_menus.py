@@ -1,6 +1,6 @@
 import asyncio
 from unittest.mock import AsyncMock, Mock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import discord
 import pytest
@@ -17,6 +17,9 @@ from sidequest_bot.plugins.role_menus import (
     render_menu_embed,
 )
 from sidequest_common.schemas import RoleMenuOptionSchema, RoleMenuSchema
+
+MENU_ID = UUID("8f9c2a4e-1b3d-4c5e-9f70-2a1b3c4d5e6f")
+"""Fixed, not ``uuid4()``: parametrize ids must match across pytest-xdist workers."""
 
 
 def _make_menu(
@@ -50,11 +53,11 @@ class TestCustomId:
             "",
             "garbage",
             "sq:rm:not-a-uuid:123",
-            f"sq:lvl:{uuid4()}:123",  # another plugin's prefix
-            f"sq:rm:{uuid4()}:abc",  # non-numeric role id
-            f"sq:rm:{uuid4()}",  # missing role id
-            f"sq:rm:{uuid4()}:123:extra",
-            f"sq:rm:{uuid4()}:-1",  # negative role id
+            f"sq:lvl:{MENU_ID}:123",  # another plugin's prefix
+            f"sq:rm:{MENU_ID}:abc",  # non-numeric role id
+            f"sq:rm:{MENU_ID}",  # missing role id
+            f"sq:rm:{MENU_ID}:123:extra",
+            f"sq:rm:{MENU_ID}:-1",  # negative role id
         ],
     )
     def test_rejects_garbage(self, garbage: str) -> None:

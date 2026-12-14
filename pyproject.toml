@@ -34,6 +34,7 @@ dev = [
     "ruff>=0.17",
     "pyrefly>=1.4.0",
     "sidequest-api",
+    "pytest-xdist>=3.9.0",
 ]
 
 [tool.uv.sources]

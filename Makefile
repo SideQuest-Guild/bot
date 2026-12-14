@@ -49,10 +49,10 @@ type-baseline: ## Re-record pyrefly-baseline.json (after fixing or deliberately 
 	@$(UV) run --no-sync pyrefly check --update-baseline
 
 test: ## Run the test suite
-	@PYTHONDONTWRITEBYTECODE=1 $(UV) run --no-sync pytest -q -W error::DeprecationWarning
+	@PYTHONDONTWRITEBYTECODE=1 $(UV) run --no-sync pytest -q -n auto -W error::DeprecationWarning
 
 coverage: ## Run the test suite with a coverage report
-	@PYTHONDONTWRITEBYTECODE=1 $(UV) run --no-sync pytest -q --cov=sidequest_bot --cov-report=term-missing --cov-report=xml
+	@PYTHONDONTWRITEBYTECODE=1 $(UV) run --no-sync pytest -q -n auto --cov=sidequest_bot --cov-report=term-missing --cov-report=xml
 
 evals: ## Run the AI helper evals against a real model (needs AI_API_KEY; EVAL_MODELS=a,b compares models)
 	@PYTHONDONTWRITEBYTECODE=1 $(UV) run --no-sync pytest evals -q --force-enable-socket -p no:cacheprovider

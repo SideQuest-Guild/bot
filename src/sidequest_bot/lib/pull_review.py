@@ -415,6 +415,40 @@ def apply_review_to_embed(embed: discord.Embed, review: PullReview) -> discord.E
     return embed
 
 
+COACH_ROLE_FIELDS: tuple[tuple[str, str, bool], ...] = (
+    ("raid", "Raid", False),
+    ("tank", "Tank", True),
+    ("healer", "Healer", True),
+    ("dps", "DPS", True),
+)
+"""``(notes key, field name, inline)`` in the order the review page shows them."""
+
+
+def build_coach_embed(pull: PendingPull, review: PullReview) -> discord.Embed | None:
+    """The coach's notes, posted as a reply under the pull's stats message once the review is done.
+
+    The stats message already carries the headline and the next-pull bullets, so this holds the rest of what the
+    review page shows: the notes for the raid and each role, then each named player's note. ``None`` when the
+    review has none of those.
+    """
+    embed = make_embed(
+        f"Coach's notes · {pull_title(pull.summary.encounter, pull.attempt, pull.summary.boss_hp_pct_end)}",
+        color=Colors.SITE_GOLD,
+    )
+    embed.url = pull.url
+    for key, name, inline in COACH_ROLE_FIELDS:
+        notes = review.notes.get(key) or []
+        if notes:
+            embed.add_field(name=name, value=truncate("\n".join(f"- {note}" for note in notes)), inline=inline)
+    if review.players:
+        embed.add_field(
+            name="Players",
+            value=truncate("\n".join(f"**{player.name}:** {player.note}" for player in review.players)),
+            inline=False,
+        )
+    return embed if embed.fields else None
+
+
 # --- AI coaching prompt ----------------------------------------------------------------------------------------
 
 _RESPONSE_SHAPE = (

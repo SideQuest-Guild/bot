@@ -628,12 +628,40 @@ class TestGenerateReviewSkippedAndFailed:
         message = Mock(spec=discord.Message)
         message.embeds = [discord.Embed(title="Wipe 3 · Ancient of Decay · 42%")]
         message.edit = AsyncMock()
+        message.reply = AsyncMock()
 
         await cog._generate_review(guild, _pull(), message)
 
         message.edit.assert_awaited_once()
         edited_embed = message.edit.await_args.kwargs["embed"]
         assert edited_embed.description == "Wipe at 42%"
+        message.reply.assert_not_awaited()  # no role or player notes: nothing more to post
+
+    async def test_done_review_replies_with_the_coachs_notes(self) -> None:
+        guild = Mock(spec=discord.Guild)
+        guild.id = GUILD_ID
+        api = AsyncMock()
+        cog = _make_cog(api=api, guild=guild)
+        cog.llm = FakeLLM(
+            _reply(
+                '{"status": "done", "headline": "Wipe at 42%", "next_pull": ["Spread more"],'
+                ' "notes": {"raid": ["Five deaths in 10s"], "tank": ["Face away"], "healer": [], "dps": ["Flanks"]},'
+                ' "players": [{"name": "Miradon", "note": "Out of the cone"}]}'
+            )
+        )
+        message = Mock(spec=discord.Message)
+        message.embeds = [discord.Embed(title="Wipe 3 · Ancient of Decay · 42%")]
+        message.edit = AsyncMock()
+        message.reply = AsyncMock()
+
+        await cog._generate_review(guild, _pull(), message)
+
+        message.reply.assert_awaited_once()
+        assert message.reply.await_args.kwargs["mention_author"] is False
+        coach = message.reply.await_args.kwargs["embed"]
+        assert coach.title.startswith("Coach's notes · Wipe")
+        assert [field.name for field in coach.fields] == ["Raid", "Tank", "DPS", "Players"]
+        assert "**Miradon:** Out of the cone" in coach.fields[-1].value
 
 
 class TestPullsChannelCommand:

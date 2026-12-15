@@ -31,6 +31,7 @@ from sidequest_bot.lib.llm import ChatClient, LLMError
 from sidequest_bot.lib.pull_review import (
     RaidGuideCache,
     apply_review_to_embed,
+    build_coach_embed,
     build_prompt,
     build_stats_embed,
     match_boss,
@@ -184,6 +185,7 @@ class PullReviewCog(commands.Cog):
             logger.warning("Couldn't save the review for pull %s", pull.id, exc_info=True)
         if message is not None and review.status == "done":
             await self._update_message(message, review)
+            await self._post_coach_notes(message, pull, review)
 
     @staticmethod
     async def _ask_llm(llm: ChatClient, prompt: str) -> PullReview | None:
@@ -211,6 +213,16 @@ class PullReviewCog(commands.Cog):
             await message.edit(embed=embed)
         except discord.HTTPException:
             logger.warning("Couldn't edit the pull message %s with its review", message.id, exc_info=True)
+
+    async def _post_coach_notes(self, message: discord.Message, pull: PendingPull, review: PullReview) -> None:
+        """Replies under the stats message with the full coach's notes (once: the review is generated once)."""
+        embed = build_coach_embed(pull, review)
+        if embed is None:
+            return
+        try:
+            await message.reply(embed=embed, mention_author=False)
+        except discord.HTTPException:
+            logger.warning("Couldn't post the coach's notes for pull %s", pull.id, exc_info=True)
 
 
 async def setup(bot: SideQuestBot) -> None:

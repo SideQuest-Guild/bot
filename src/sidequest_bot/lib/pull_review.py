@@ -766,12 +766,21 @@ def _detect_roles(
     return healers, dps
 
 
+REVIVE_AFTER_MS = 1500
+"""A unit seen this long after its last death was brought back (a battle res, a soulstone), like the replay's rule."""
+
+
 def _active_seconds(summary: PullSummary, unit_index: int) -> float:
-    """Seconds this unit was alive during the fight: its death time, else the whole fight length."""
-    death = next((d for d in summary.deaths if d.unit == unit_index), None)
-    if death is not None:
-        return max(death.t, 0) / 1000.0
-    return max(summary.encounter.fight_ms, 0) / 1000.0
+    """Seconds this unit counted toward the fight.
+
+    Until its last death, or the whole fight if it never died or was brought back after it. (Dividing by the first
+    death made a player rezzed at 0:19 show 9,650 DPS.)
+    """
+    fight_s = max(summary.encounter.fight_ms, 0) / 1000.0
+    last_death = max((d.t for d in summary.deaths if d.unit == unit_index), default=None)
+    if last_death is None or summary.last_seen_ms.get(unit_index, -1) > last_death + REVIVE_AFTER_MS:
+        return fight_s
+    return min(max(last_death, 0) / 1000.0, fight_s)
 
 
 def _throughput(active_s: float, totals: dict[str, int]) -> tuple[int, int]:

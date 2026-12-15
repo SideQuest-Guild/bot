@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from tenacity import AsyncRetrying, before_sleep_log, retry_if_exception, stop_after_attempt, wait_exponential
 
 from sidequest_common.schemas import (
@@ -259,10 +259,12 @@ class PullEncounter(BaseModel):
 class PullSummary(BaseModel):
     """The subset of ``PullSummary v1`` (the shared contract) the bot reads.
 
-    Never ``tracks``, so the AI prompt can't accidentally leak raw position data.
+    Never ``tracks``, so the AI prompt can't accidentally leak raw position data: only each unit's last sample
+    time is kept from them (``last_seen_ms``), to tell a player who was brought back after dying.
     """
 
     encounter: PullEncounter
+    last_seen_ms: dict[int, int] = Field(default_factory=dict)
     boss_hp_pct_end: float | None = None
     units: list[PullUnit] = Field(default_factory=list)
     deaths: list[PullDeath] = Field(default_factory=list)
@@ -273,6 +275,21 @@ class PullSummary(BaseModel):
     interrupts: list[PullInterrupt] = Field(default_factory=list)
     debuffs: list[PullDebuff] = Field(default_factory=list)
     dispels: list[PullDispel] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _last_seen_from_tracks(cls, data: Any) -> Any:  # pydantic hands over the raw payload
+        if not isinstance(data, dict) or "tracks" not in data:
+            return data
+        data = dict(data)
+        tracks = data.pop("tracks") or {}
+        units = tracks.get("units") if isinstance(tracks, dict) else None
+        if isinstance(units, dict):
+            data.setdefault(
+                "last_seen_ms",
+                {int(index): int(samples[-1][0]) for index, samples in units.items() if samples},
+            )
+        return data
 
 
 class NightPullDeath(BaseModel):

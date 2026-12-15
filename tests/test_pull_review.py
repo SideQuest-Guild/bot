@@ -860,6 +860,28 @@ class TestComputeAnalysisRoles:
         analysis = compute_analysis(summary, None)
         assert analysis.tanks == [0, 1, 2]  # 40/100, 30/100, 20/100 all clear 15%; 9/100 and 1/100 don't
 
+    def test_a_player_brought_back_after_dying_counts_the_whole_fight(self) -> None:
+        def _death(unit: int, t: int) -> dict:
+            return {"unit": unit, "t": t, "x": 0, "y": 0, "killing_blow": None, "recap": []}
+
+        summary = PullSummary.model_validate(
+            {
+                "encounter": {"id": 1, "name": "Boss", "success": False, "fight_ms": 100000},
+                "units": [_unit("Rezzed"), _unit("StayedDead"), _unit("Boss", kind="boss", npc_id=100, max_hp=1000)],
+                "deaths": [_death(0, 19000), _death(1, 50000)],
+                "tracks": {"step_ms": 500, "units": {"0": [[0, 0, 0, 100, 0], [90000, 0, 0, 100, 0]], "1": []}},
+                "totals": [
+                    {"unit": 0, "damage_done": 10000, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
+                    {"unit": 1, "damage_done": 10000, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
+                ],
+            }
+        )
+        players = {p.unit: p for p in compute_analysis(summary, None).players}
+        assert players[0].active_s == 100  # seen at 1:30, long after dying at 0:19: rezzed
+        assert players[0].dps == 100
+        assert players[1].active_s == 50
+        assert players[1].dps == 200
+
 
 class TestKillTargets:
     def test_guide_kill_targets_are_used_when_present(self) -> None:

@@ -13,14 +13,31 @@ import logging
 import re
 import time
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from sidequest_bot.api_client import NightPull, PendingPull, PullDeath, PullEncounter, PullReview, PullSummary
+from sidequest_bot.api_client import (
+    NightPull,
+    PendingPull,
+    PullDeath,
+    PullEncounter,
+    PullReview,
+    PullSummary,
+)
 from sidequest_bot.lib.embeds import Colors, make_embed, truncate
+from sidequest_common.schemas.pulls import (
+    MAX_CALLOUTS,
+    Callout,
+    KillTargets,
+    PlayerThroughput,
+    PullAnalysis,
+    TierValues,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     import discord
     import httpx
 
@@ -59,6 +76,17 @@ class GuideAbility(BaseModel):
     spell_id: int | None = None
     what: str | None = None
     answer: str | None = None
+    front: bool = False
+    """A frontal cone/cleave the tank is meant to stand in: hits on a tank are expected, hits on anyone else are
+    avoidable (regardless of ``answer``)."""
+
+
+class GuideKillTargets(BaseModel):
+    """``GuideBoss.kill_targets``: the guide's own reasonable/stretch/optimal kill times, in seconds."""
+
+    reasonable: int
+    stretch: int
+    optimal: int
 
 
 class GuideBoss(BaseModel):
@@ -74,6 +102,7 @@ class GuideBoss(BaseModel):
     healer: str | None = None
     dps: str | None = None
     kicks_cc: str | None = None
+    kill_targets: GuideKillTargets | None = None
 
 
 class GuideRaid(BaseModel):
@@ -272,41 +301,68 @@ def death_timing_summary(summary: PullSummary) -> str | None:
     return " ".join(lines)
 
 
-def aggregate_damage_sources(summary: PullSummary) -> list[tuple[int | None, str, int]]:
-    """Total damage per enemy ability across the whole group: ``(spell_id, spell name, total amount)``."""
+def aggregate_damage_sources(
+    summary: PullSummary, guide_boss: GuideBoss | None = None, tanks: Iterable[int] = ()
+) -> list[tuple[int | None, str, int]]:
+    """Total damage per enemy ability across the whole group: ``(spell_id, spell name, total amount)``.
+
+    A ``front`` ability's hits on a tank (``tanks``) are expected, not notable, and never counted here.
+    """
+    tank_set = set(tanks)
     totals: dict[tuple[int | None, str], int] = {}
     for entry in summary.damage_taken:
+        ability = match_ability(guide_boss, spell_id=entry.spell_id, spell_name=entry.spell)
+        if ability is not None and ability.front and entry.unit in tank_set:
+            continue
         key = (entry.spell_id, entry.spell)
         totals[key] = totals.get(key, 0) + entry.amount
     return [(spell_id, name, amount) for (spell_id, name), amount in totals.items()]
 
 
 def top_damage_sources(
-    summary: PullSummary, guide_boss: GuideBoss | None, *, limit: int = MAX_DAMAGE_SOURCES_SHOWN
+    summary: PullSummary,
+    guide_boss: GuideBoss | None,
+    *,
+    tanks: Iterable[int] = (),
+    limit: int = MAX_DAMAGE_SOURCES_SHOWN,
 ) -> list[tuple[int | None, str, int, bool]]:
     """The biggest, or most avoidable, enemy-ability damage.
 
-    Returns ``(spell_id, name, amount, avoidable)``, most-avoidable-and-biggest first, up to ``limit``.
+    Returns ``(spell_id, name, amount, avoidable)``, most-avoidable-and-biggest first, up to ``limit``. A
+    ``front`` ability's hits on a tank (``tanks``) are expected and excluded from both the amount and the
+    avoidable check (see :func:`is_avoidable_for_unit`).
     """
     scored = [
-        (is_avoidable(match_ability(guide_boss, spell_id=spell_id, spell_name=name)), amount, spell_id, name)
-        for spell_id, name, amount in aggregate_damage_sources(summary)
+        (
+            is_avoidable_for_unit(match_ability(guide_boss, spell_id=spell_id, spell_name=name), is_tank=False),
+            amount,
+            spell_id,
+            name,
+        )
+        for spell_id, name, amount in aggregate_damage_sources(summary, guide_boss, tanks)
     ]
     scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
     return [(spell_id, name, amount, avoidable) for avoidable, amount, spell_id, name in scored[:limit]]
 
 
 def player_damage_breakdown(
-    summary: PullSummary, *, spell_id: int | None, spell_name: str, limit: int = MAX_PLAYERS_PER_DAMAGE_SOURCE
+    summary: PullSummary,
+    *,
+    spell_id: int | None,
+    spell_name: str,
+    exclude_units: Iterable[int] = (),
+    limit: int = MAX_PLAYERS_PER_DAMAGE_SOURCE,
 ) -> list[tuple[str, int, int]]:
     """Which players ate one enemy ability the most.
 
     Returns ``(name, hits, amount)``, biggest amount first, up to ``limit``. Lets the coach name people fairly
-    instead of blaming "the group".
+    instead of blaming "the group". ``exclude_units`` drops units (tanks eating a ``front`` ability) whose hits
+    are expected, not a mistake worth naming.
     """
+    exclude = set(exclude_units)
     totals: dict[int, tuple[int, int]] = {}
     for entry in summary.damage_taken:
-        if entry.spell_id == spell_id and entry.spell == spell_name:
+        if entry.spell_id == spell_id and entry.spell == spell_name and entry.unit not in exclude:
             hits, amount = totals.get(entry.unit, (0, 0))
             totals[entry.unit] = (hits + entry.hits, amount + entry.amount)
     rows = [(unit_name(summary, unit), hits, amount) for unit, (hits, amount) in totals.items()]
@@ -372,10 +428,11 @@ def pull_title(encounter: PullEncounter, attempt: int, boss_hp_pct_end: float | 
     return f"Wipe {attempt} · {encounter.name} · {pct}"
 
 
-def build_stats_embed(pull: PendingPull, *, guide_boss: GuideBoss | None) -> discord.Embed:
+def build_stats_embed(pull: PendingPull, *, guide_boss: GuideBoss | None, tanks: Iterable[int] = ()) -> discord.Embed:
     """The stats embed posted the moment a pull is seen: title, deaths, damage taken, duration.
 
-    No AI content yet; :func:`apply_review_to_embed` adds that once the review is ready.
+    No AI content yet; :func:`apply_review_to_embed` adds that once the review is ready. ``tanks`` keeps a
+    ``front`` ability's expected hits on a tank out of "Damage taken" (see :func:`top_damage_sources`).
     """
     summary = pull.summary
     encounter = summary.encounter
@@ -391,7 +448,7 @@ def build_stats_embed(pull: PendingPull, *, guide_boss: GuideBoss | None) -> dis
             value=truncate("\n".join(f"{name} → {spell}" for name, spell in deaths)),
             inline=False,
         )
-    damage_sources = top_damage_sources(summary, guide_boss)
+    damage_sources = top_damage_sources(summary, guide_boss, tanks=tanks)
     if damage_sources:
         embed.add_field(
             name="Damage taken",
@@ -458,13 +515,16 @@ _RESPONSE_SHAPE = (
 )
 
 
-def build_prompt(pull: PendingPull, guide_boss: GuideBoss | None) -> str:
+def build_prompt(pull: PendingPull, guide_boss: GuideBoss | None, analysis: PullAnalysis | None = None) -> str:
     """The coaching prompt: aggregate pull facts, the guide's boss entry, and earlier pulls tonight.
 
-    Never includes raw position tracks.
+    Never includes raw position tracks. Computes :func:`compute_analysis` itself when ``analysis`` isn't given.
     """
     summary = pull.summary
     encounter = summary.encounter
+    if analysis is None:
+        analysis = compute_analysis(summary, guide_boss)
+    tanks = analysis.tanks
     lines = [
         f"Encounter: {encounter.name} (attempt {pull.attempt} tonight, group size {encounter.group_size or '?'}).",
         "Result: "
@@ -480,13 +540,18 @@ def build_prompt(pull: PendingPull, guide_boss: GuideBoss | None) -> str:
             lines.append(timing)
     else:
         lines.append("No deaths.")
-    damage_sources = top_damage_sources(summary, guide_boss)
+    damage_sources = top_damage_sources(summary, guide_boss, tanks=tanks)
     if damage_sources:
-        lines.append("Biggest damage taken by the group:")
+        lines.append(
+            "Biggest damage taken by the group (a front ability's hits on a tank are expected and already "
+            "excluded; never criticize those):"
+        )
         for spell_id, name, amount, avoidable in damage_sources:
             lines.append(f"- {name}: {amount:,}" + (" (avoidable mechanic)" if avoidable else ""))
             if avoidable:
-                players = player_damage_breakdown(summary, spell_id=spell_id, spell_name=name)
+                ability = match_ability(guide_boss, spell_id=spell_id, spell_name=name)
+                exclude = tanks if ability is not None and ability.front else ()
+                players = player_damage_breakdown(summary, spell_id=spell_id, spell_name=name, exclude_units=exclude)
                 lines.extend(
                     f"  - {player_name}: {hits} hits, {amount:,} damage" for player_name, hits, amount in players
                 )
@@ -504,18 +569,42 @@ def build_prompt(pull: PendingPull, guide_boss: GuideBoss | None) -> str:
                 f"- {name}: applied {applications} times, dispelled {dispelled} times, "
                 f"average uptime {avg_uptime_s:.0f}s."
             )
+    lines.extend(_throughput_lines(analysis))
     lines.extend(_guide_lines(guide_boss))
     lines.extend(_night_lines(pull.night))
     lines.append(
         "You are a calm, specific raid leader coaching the group right after this pull. Use only mechanics named "
         "in the guide notes above; never invent an ability. Name a player only for a clear, evidence-backed "
         "mistake from the facts above. Keep every bullet short, one per line, grouped by role. Point out repeat "
-        "mistakes against earlier pulls tonight if there are any.\n"
+        "mistakes against earlier pulls tonight if there are any. A boss's frontal ability (marked above as "
+        "excluded for tanks) hitting the tank is expected damage, never a mistake to call out.\n"
         "Reply with strict JSON matching this shape exactly, nothing else (no markdown fences, no commentary):\n"
         f"{_RESPONSE_SHAPE}\n"
         '"next_pull" holds at most 3 concrete changes for the next attempt.'
     )
     return "\n".join(lines)
+
+
+def _throughput_lines(analysis: PullAnalysis) -> list[str]:
+    """The DPS/HPS table: role, output, the three kill-time needs, and verdict, for the AI prompt."""
+    if not analysis.players:
+        return []
+    lines = ["Throughput (DPS players need enough DPS, healers enough HPS, for each kill-time tier):"]
+    for player in analysis.players:
+        if player.role == "tank":
+            lines.append(f"- {player.name} (tank): {player.dps} DPS, {player.hps} HPS.")
+            continue
+        rate = player.dps if player.role == "dps" else player.hps
+        unit = "DPS" if player.role == "dps" else "HPS"
+        if player.need is not None:
+            lines.append(
+                f"- {player.name} ({player.role}): {rate} {unit}, needs "
+                f"{player.need.reasonable}/{player.need.stretch}/{player.need.optimal} "
+                f"(reasonable/stretch/optimal), verdict {player.verdict}."
+            )
+        else:
+            lines.append(f"- {player.name} ({player.role}): {rate} {unit}, no kill-time target available.")
+    return lines
 
 
 def _pct_text(boss_hp_pct_end: float | None) -> str:
@@ -569,3 +658,299 @@ def parse_review_json(text: str) -> PullReview | None:
         return PullReview.model_validate(payload)
     except ValidationError:
         return None
+
+
+# --- Pull analysis (contract section 2: kill targets, DPS/HPS checks, raid-chat callouts) --------------------
+
+TANK_MELEE_HIT_SHARE = 0.15
+"""A player taking at least this share of the primary boss's total melee hits counts as a tank."""
+MAX_TANKS = 3
+TIER_NAMES: tuple[str, str, str] = ("reasonable", "stretch", "optimal")
+BENCHMARK_DPS: dict[str, int] = {"reasonable": 450, "stretch": 600, "optimal": 800}
+"""Derived kill targets' per-DPS-player benchmark (Onyxia's guide targets ÷ a 28-DPS raid, rounded)."""
+HEALER_SHARE_MULTIPLIERS: dict[str, float] = {"reasonable": 0.75, "stretch": 1.0, "optimal": 1.25}
+
+
+def is_avoidable_for_unit(ability: GuideAbility | None, *, is_tank: bool) -> bool:
+    """Whether ``ability``'s damage was avoidable for a unit with this tank status.
+
+    A ``front`` ability (a frontal cone/cleave the tank is meant to stand in) is never avoidable for a tank, and
+    always avoidable for anyone else; otherwise falls back to :func:`is_avoidable`.
+    """
+    if ability is None:
+        return False
+    if ability.front:
+        return not is_tank
+    return is_avoidable(ability)
+
+
+def _format_seconds(seconds: int) -> str:
+    return format_fight_duration(seconds * 1000)
+
+
+def _article_for(seconds_text: str) -> str:
+    return "an" if seconds_text.startswith("8") else "a"
+
+
+def _primary_boss_unit(summary: PullSummary) -> int | None:
+    """The index of the primary boss unit: ``kind == "boss"`` with the largest ``max_hp``, or ``None``."""
+    bosses = [(i, unit) for i, unit in enumerate(summary.units) if unit.kind == "boss"]
+    if not bosses:
+        return None
+    return max(bosses, key=lambda pair: pair[1].max_hp or 0)[0]
+
+
+def _folded_totals(summary: PullSummary) -> dict[int, dict[str, int]]:
+    """Every player's damage/healing totals, with their pets' totals folded in."""
+    totals_by_unit = {row.unit: row for row in summary.totals}
+    folded: dict[int, dict[str, int]] = {}
+    for i, unit in enumerate(summary.units):
+        if unit.kind != "player":
+            continue
+        row = totals_by_unit.get(i)
+        folded[i] = {
+            "damage_done": row.damage_done if row else 0,
+            "healing_done": row.healing_done if row else 0,
+            "overhealing": row.overhealing if row else 0,
+            "damage_taken": row.damage_taken if row else 0,
+        }
+    for i, unit in enumerate(summary.units):
+        if unit.kind != "pet" or unit.owner is None or unit.owner not in folded:
+            continue
+        row = totals_by_unit.get(i)
+        if row is None:
+            continue
+        owner = folded[unit.owner]
+        owner["damage_done"] += row.damage_done
+        owner["healing_done"] += row.healing_done
+        owner["overhealing"] += row.overhealing
+    return folded
+
+
+def _detect_tanks(summary: PullSummary, boss_unit: int | None) -> list[int]:
+    """Players who took at least :data:`TANK_MELEE_HIT_SHARE` of the primary boss's melee hits, at most 3."""
+    if boss_unit is None:
+        return []
+    boss_npc_id = summary.units[boss_unit].npc_id
+    if boss_npc_id is None:
+        return []
+    hits_by_unit: dict[int, int] = {}
+    for row in summary.damage_taken:
+        if row.source_npc_id != boss_npc_id or (row.spell_id != 1 and row.spell != "Melee"):
+            continue
+        if not (0 <= row.unit < len(summary.units)) or summary.units[row.unit].kind != "player":
+            continue
+        hits_by_unit[row.unit] = hits_by_unit.get(row.unit, 0) + row.hits
+    total_hits = sum(hits_by_unit.values())
+    if total_hits == 0:
+        return []
+    candidates = [(unit, hits) for unit, hits in hits_by_unit.items() if hits / total_hits >= TANK_MELEE_HIT_SHARE]
+    candidates.sort(key=lambda pair: pair[1], reverse=True)
+    return [unit for unit, _hits in candidates[:MAX_TANKS]]
+
+
+def _detect_roles(
+    summary: PullSummary, tanks: list[int], folded: dict[int, dict[str, int]]
+) -> tuple[list[int], list[int]]:
+    """``(healers, dps)``: non-tank players split by whether their healing outweighs their damage."""
+    tank_set = set(tanks)
+    healers, dps = [], []
+    for i, unit in enumerate(summary.units):
+        if unit.kind != "player" or i in tank_set:
+            continue
+        totals = folded.get(i, {"damage_done": 0, "healing_done": 0})
+        if totals["healing_done"] > totals["damage_done"] and totals["healing_done"] > 0:
+            healers.append(i)
+        else:
+            dps.append(i)
+    return healers, dps
+
+
+def _active_seconds(summary: PullSummary, unit_index: int) -> float:
+    """Seconds this unit was alive during the fight: its death time, else the whole fight length."""
+    death = next((d for d in summary.deaths if d.unit == unit_index), None)
+    if death is not None:
+        return max(death.t, 0) / 1000.0
+    return max(summary.encounter.fight_ms, 0) / 1000.0
+
+
+def _throughput(active_s: float, totals: dict[str, int]) -> tuple[int, int]:
+    """``(dps, hps)`` for one player: damage/effective-healing per second it was active."""
+    if active_s <= 0:
+        return 0, 0
+    dps = round(totals["damage_done"] / active_s)
+    effective_healing = max(totals["healing_done"] - totals["overhealing"], 0)
+    hps = round(effective_healing / active_s)
+    return dps, hps
+
+
+def _kill_targets(
+    boss_max_hp: int | None, guide_boss: GuideBoss | None, *, tanks_healers_dps: int, n_dps: int
+) -> KillTargets | None:
+    """The guide's kill times (``source="guide"``), or ones derived from the boss's health, or ``None``."""
+    if not boss_max_hp:
+        return None
+    if guide_boss is not None and guide_boss.kill_targets is not None:
+        kt = guide_boss.kill_targets
+        seconds = {"reasonable": kt.reasonable, "stretch": kt.stretch, "optimal": kt.optimal}
+        raid_dps = {tier: round(boss_max_hp / value) if value else 0 for tier, value in seconds.items()}
+        return KillTargets(source="guide", seconds=TierValues(**seconds), raid_dps=TierValues(**raid_dps))
+    raid_dps = {tier: max(0, BENCHMARK_DPS[tier] * n_dps + tanks_healers_dps) for tier in TIER_NAMES}
+    seconds = {tier: round(boss_max_hp / value) if value else 0 for tier, value in raid_dps.items()}
+    return KillTargets(source="derived", seconds=TierValues(**seconds), raid_dps=TierValues(**raid_dps))
+
+
+def _dps_need(targets: KillTargets | None, *, tanks_healers_dps: int, n_dps: int) -> TierValues | None:
+    """DPS a DPS player needs per tier, or ``None`` with no kill targets or no DPS players."""
+    if targets is None or n_dps <= 0:
+        return None
+    return TierValues(
+        **{tier: max(0, round((getattr(targets.raid_dps, tier) - tanks_healers_dps) / n_dps)) for tier in TIER_NAMES}
+    )
+
+
+def _healer_need(summary: PullSummary, folded: dict[int, dict[str, int]], healers: list[int]) -> TierValues | None:
+    """HPS a healer needs per tier (an even share of the raid's incoming damage), or ``None`` with no healers."""
+    if not healers:
+        return None
+    fight_s = max(summary.encounter.fight_ms, 0) / 1000.0
+    if fight_s <= 0:
+        return None
+    total_damage_taken = sum(
+        folded.get(i, {"damage_taken": 0})["damage_taken"]
+        for i, unit in enumerate(summary.units)
+        if unit.kind == "player"
+    )
+    share = (total_damage_taken / fight_s) / len(healers)
+    return TierValues(**{tier: max(0, round(HEALER_SHARE_MULTIPLIERS[tier] * share)) for tier in TIER_NAMES})
+
+
+def _verdict(value: int, need: TierValues | None) -> Literal["optimal", "stretch", "reasonable", "short"] | None:
+    """The highest tier ``value`` meets, else ``"short"``; ``None`` with no ``need`` (tanks, or no targets)."""
+    if need is None:
+        return None
+    if value >= need.optimal:
+        return "optimal"
+    if value >= need.stretch:
+        return "stretch"
+    if value >= need.reasonable:
+        return "reasonable"
+    return "short"
+
+
+def _death_callouts(summary: PullSummary) -> list[Callout]:
+    callouts = []
+    for death in sorted(summary.deaths, key=lambda d: d.t):
+        name = unit_name(summary, death.unit)
+        spell = death.killing_blow.spell if death.killing_blow and death.killing_blow.spell else "Unknown"
+        text = f"{name} died to {spell} at {format_fight_duration(death.t)}"
+        callouts.append(Callout(kind="death", unit=death.unit, name=name, text=text))
+    return callouts
+
+
+def _avoidable_callouts(summary: PullSummary, guide_boss: GuideBoss | None, tanks: list[int]) -> list[Callout]:
+    tank_set = set(tanks)
+    entries = []
+    for row in summary.damage_taken:
+        if not (0 <= row.unit < len(summary.units)) or summary.units[row.unit].kind != "player":
+            continue
+        ability = match_ability(guide_boss, spell_id=row.spell_id, spell_name=row.spell)
+        if ability is not None and is_avoidable_for_unit(ability, is_tank=row.unit in tank_set):
+            entries.append((row, ability))
+    entries.sort(key=lambda pair: pair[0].amount, reverse=True)
+    callouts = []
+    for row, ability in entries:
+        name = unit_name(summary, row.unit)
+        text = f"{name} stood in {ability.name}: {row.hits} hits, {row.amount:,} damage"
+        callouts.append(Callout(kind="avoidable", unit=row.unit, name=name, text=text))
+    return callouts
+
+
+def _low_dps_callouts(players: list[PlayerThroughput], targets: KillTargets | None) -> list[Callout]:
+    if targets is None:
+        return []
+    kill_text = _format_seconds(targets.seconds.reasonable)
+    article = _article_for(kill_text)
+    callouts = []
+    for player in players:
+        if player.role == "dps" and player.verdict == "short" and player.need is not None:
+            text = f"{player.name}: {player.dps} DPS, needs {player.need.reasonable} for {article} {kill_text} kill"
+            callouts.append(Callout(kind="low_dps", unit=player.unit, name=player.name, text=text))
+    return callouts
+
+
+def _low_hps_callouts(players: list[PlayerThroughput]) -> list[Callout]:
+    callouts = []
+    for player in players:
+        if player.role == "healer" and player.verdict == "short" and player.need is not None:
+            text = (
+                f"{player.name}: {player.hps} HPS, needs {player.need.reasonable} (their share of the raid's healing)"
+            )
+            callouts.append(Callout(kind="low_hps", unit=player.unit, name=player.name, text=text))
+    return callouts
+
+
+def compute_analysis(summary: PullSummary, guide_boss: GuideBoss | None) -> PullAnalysis:
+    """The bot's deterministic numbers for a pull: roles, kill targets, per-player DPS/HPS, and callouts."""
+    boss_unit = _primary_boss_unit(summary)
+    boss_max_hp = summary.units[boss_unit].max_hp if boss_unit is not None else None
+    folded = _folded_totals(summary)
+    tanks = _detect_tanks(summary, boss_unit)
+    healers, dps = _detect_roles(summary, tanks, folded)
+    tank_set, healer_set = set(tanks), set(healers)
+
+    active_s_by_unit: dict[int, float] = {}
+    throughput_by_unit: dict[int, tuple[int, int]] = {}
+    for i, unit in enumerate(summary.units):
+        if unit.kind != "player":
+            continue
+        active_s_by_unit[i] = _active_seconds(summary, i)
+        throughput_by_unit[i] = _throughput(active_s_by_unit[i], folded[i])
+
+    tanks_healers_dps = sum(throughput_by_unit[i][0] for i in (*tanks, *healers) if i in throughput_by_unit)
+    n_dps = len(dps)
+    targets = _kill_targets(boss_max_hp, guide_boss, tanks_healers_dps=tanks_healers_dps, n_dps=n_dps)
+    dps_need = _dps_need(targets, tanks_healers_dps=tanks_healers_dps, n_dps=n_dps)
+    healer_need = _healer_need(summary, folded, healers)
+
+    players: list[PlayerThroughput] = []
+    for i, unit in enumerate(summary.units):
+        if unit.kind != "player":
+            continue
+        role = "tank" if i in tank_set else "healer" if i in healer_set else "dps"
+        unit_dps, unit_hps = throughput_by_unit[i]
+        if role == "tank":
+            need, verdict = None, None
+        elif role == "healer":
+            need, verdict = healer_need, _verdict(unit_hps, healer_need)
+        else:
+            need, verdict = dps_need, _verdict(unit_dps, dps_need)
+        players.append(
+            PlayerThroughput(
+                unit=i,
+                name=unit_name(summary, i),
+                role=role,
+                active_s=active_s_by_unit[i],
+                dps=unit_dps,
+                hps=unit_hps,
+                need=need,
+                verdict=verdict,
+            )
+        )
+
+    callouts = [
+        *_death_callouts(summary),
+        *_avoidable_callouts(summary, guide_boss, tanks),
+        *_low_dps_callouts(players, targets),
+        *_low_hps_callouts(players),
+    ][:MAX_CALLOUTS]
+
+    return PullAnalysis(
+        boss_max_hp=boss_max_hp,
+        targets=targets,
+        tanks=tanks,
+        healers=healers,
+        dps=dps,
+        players=players,
+        callouts=callouts,
+    )

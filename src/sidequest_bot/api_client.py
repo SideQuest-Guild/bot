@@ -101,6 +101,7 @@ from sidequest_common.schemas import (
     XPAwardResult,
     XPGrantResult,
 )
+from sidequest_common.schemas.pulls import PullAnalysis
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -187,6 +188,16 @@ class PullDamageTaken(BaseModel):
     amount: int = 0
 
 
+class PullUnitTotals(BaseModel):
+    """One unit's damage/healing tallies for the pull (``PullSummary.totals``)."""
+
+    unit: int
+    damage_done: int = 0
+    healing_done: int = 0
+    overhealing: int = 0
+    damage_taken: int = 0
+
+
 class PullEnemyCast(BaseModel):
     """One ``SPELL_CAST_START``/``SPELL_CAST_SUCCESS`` by a boss or NPC (``PullSummary.enemy_casts``)."""
 
@@ -256,6 +267,7 @@ class PullSummary(BaseModel):
     units: list[PullUnit] = Field(default_factory=list)
     deaths: list[PullDeath] = Field(default_factory=list)
     damage_taken: list[PullDamageTaken] = Field(default_factory=list)
+    totals: list[PullUnitTotals] = Field(default_factory=list)
     boss_hp: list[tuple[int, float]] = Field(default_factory=list)
     enemy_casts: list[PullEnemyCast] = Field(default_factory=list)
     interrupts: list[PullInterrupt] = Field(default_factory=list)
@@ -314,6 +326,7 @@ class PullReview(BaseModel):
     players: list[PullReviewPlayerNote] = Field(default_factory=list)
     next_pull: list[str] = Field(default_factory=list)
     model: str | None = None
+    analysis: PullAnalysis | None = None
 
 
 class PullDiscordLink(BaseModel):

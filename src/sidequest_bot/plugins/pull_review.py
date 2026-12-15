@@ -3,9 +3,8 @@
 Every :data:`PULL_POLL_INTERVAL_SECONDS`, polls ``GET /api/guilds/{id}/pulls/pending`` (a pull the site has seen but
 hasn't fully handled yet). For each pull:
 
-- If it has a channel (the guild's ``/pulls channel`` setting, or the linked softres sheet's Discord channel) and
-  hasn't been posted yet, posts a stats embed (title, deaths, damage taken, duration, an "Open review" link to the
-  page) and records the message id with the site so it's only posted once.
+- Announces a new pull in its configured channel before fetching the guide or waiting for coaching. Saves the
+  message id so the same post becomes the recap, even if the bot restarts during analysis.
 - If its review is still ``"pending"``, builds a compact aggregate prompt (never raw position tracks) from the
   pull's stats, the matching raid guide boss, and earlier pulls that night, asks the AI helper for a strict-JSON
   coaching review (one retry on bad JSON), and saves it. With no ``AI_API_KEY`` configured, the review is saved as
@@ -16,6 +15,7 @@ Off unless the site has deployed the ``pulls`` routes; a 404 is treated like ``g
 the guild for a while, retry later), so the bot works before that deploy lands.
 """
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -26,7 +26,7 @@ from discord.ext import commands, tasks
 
 from sidequest_bot.api_client import APIError, NotFoundError, PendingPull, PullDiscordLink, PullReview
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
-from sidequest_bot.lib.embeds import link_button, link_view
+from sidequest_bot.lib.embeds import link_button, link_view, make_embed
 from sidequest_bot.lib.llm import ChatClient, LLMError
 from sidequest_bot.lib.pull_review import (
     RaidGuideCache,
@@ -34,8 +34,10 @@ from sidequest_bot.lib.pull_review import (
     build_coach_embed,
     build_prompt,
     build_stats_embed,
+    compute_analysis,
     match_boss,
     parse_review_json,
+    pull_title,
 )
 from sidequest_bot.plugins.assistant import AssistantSettings
 from sidequest_common.settings import WebSettings
@@ -69,11 +71,17 @@ class PullReviewCog(commands.Cog):
         self._guide = RaidGuideCache(self._http, WebSettings().BASE_URL)
         self._not_found_guild_ids: dict[int, datetime] = {}
         """Guild id -> when ``pulls/pending`` last 404'd, mirroring ``group_finder``'s softres poll skip."""
+        self._in_flight: dict[str, asyncio.Task[None]] = {}
+        self._analysis_lock = asyncio.Lock()
         self._poll_loop.start()
 
     async def cog_unload(self) -> None:
         """Stop the poll and close the model API and HTTP clients."""
         self._poll_loop.cancel()
+        jobs = list(self._in_flight.values())
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
         if self.llm is not None:
             await self.llm.aclose()
         await self._http.aclose()
@@ -107,6 +115,8 @@ class PullReviewCog(commands.Cog):
             if skipped_at is not None and datetime.now(UTC) - skipped_at < PULL_NOT_FOUND_RETRY:
                 continue
             try:
+                # A job may finish while this request is returning an older pending snapshot.
+                active = set(self._in_flight)
                 pending = await self.bot.api.list_pending_pulls(guild.id)
             except NotFoundError:
                 if skipped_at is None:
@@ -119,38 +129,51 @@ class PullReviewCog(commands.Cog):
                 continue
             self._not_found_guild_ids.pop(guild.id, None)
             for pull in pending:
-                try:
-                    await self._handle_pull(guild, pull)
-                except Exception:
-                    logger.exception("Failed handling pull %s for guild %s", pull.id, guild.id)
+                if pull.id not in active and pull.id not in self._in_flight:
+                    self._in_flight[pull.id] = asyncio.create_task(self._handle_pull(guild, pull))
 
     @_poll_loop.before_loop
     async def _before_poll_loop(self) -> None:
         await self.bot.wait_until_ready()
 
     async def _handle_pull(self, guild: discord.Guild, pull: PendingPull) -> None:
-        message = None
-        if pull.discord_message_id is None and pull.channel_id is not None:
-            message = await self._post_stats_embed(guild, pull)
-        if pull.review_status == "pending":
-            if message is None:
-                message = await self._fetch_posted_message(guild, pull)
-            await self._generate_review(guild, pull, message)
+        try:
+            message = await self._announce(guild, pull)
+            if pull.review_status == "pending":
+                # Keep model calls serial without blocking notifications for the next pull.
+                async with self._analysis_lock:
+                    await self._generate_review(guild, pull, message)
+        except Exception:
+            logger.exception("Failed handling pull %s for guild %s", pull.id, guild.id)
+        finally:
+            self._in_flight.pop(pull.id, None)
 
-    async def _post_stats_embed(self, guild: discord.Guild, pull: PendingPull) -> discord.Message | None:
+    async def _announce(
+        self, guild: discord.Guild, pull: PendingPull
+    ) -> discord.Message | discord.PartialMessage | None:
         if pull.channel_id is None:
             return None
         channel = guild.get_channel(int(pull.channel_id))
         if not isinstance(channel, discord.TextChannel):
             return None
-        guide = await self._guide.get()
-        boss = match_boss(guide, pull.summary.encounter.name) if guide is not None else None
-        embed = build_stats_embed(pull, guide_boss=boss)
+        if pull.discord_message_id is not None:
+            return channel.get_partial_message(int(pull.discord_message_id))
+        if pull.review_status == "pending":
+            embed = make_embed(
+                pull_title(pull.summary.encounter, pull.attempt, pull.summary.boss_hp_pct_end),
+                "New pull found. Analyzing…",
+            )
+        else:
+            # A channel may have been configured after the review finished.
+            guide = await self._guide.get()
+            boss = match_boss(guide, pull.summary.encounter.name) if guide is not None else None
+            analysis = compute_analysis(pull.summary, boss)
+            embed = build_stats_embed(pull, guide_boss=boss, tanks=analysis.tanks)
         view = link_view(link_button("Open review", pull.url))
         try:
             message = await channel.send(embed=embed, view=view)
         except discord.HTTPException:
-            logger.warning("Couldn't post the stats embed for pull %s", pull.id, exc_info=True)
+            logger.warning("Couldn't announce pull %s", pull.id, exc_info=True)
             return None
         try:
             await self.bot.api.set_pull_discord(
@@ -160,32 +183,34 @@ class PullReviewCog(commands.Cog):
             logger.warning("Couldn't record the Discord link for pull %s", pull.id, exc_info=True)
         return message
 
-    async def _fetch_posted_message(self, guild: discord.Guild, pull: PendingPull) -> discord.Message | None:
-        if pull.channel_id is None or pull.discord_message_id is None:
-            return None
-        channel = guild.get_channel(int(pull.channel_id))
-        if not isinstance(channel, discord.TextChannel):
-            return None
-        try:
-            return await channel.fetch_message(int(pull.discord_message_id))
-        except discord.HTTPException:
-            logger.warning("Couldn't fetch the posted message for pull %s", pull.id, exc_info=True)
-            return None
-
-    async def _generate_review(self, guild: discord.Guild, pull: PendingPull, message: discord.Message | None) -> None:
+    async def _generate_review(
+        self, guild: discord.Guild, pull: PendingPull, message: discord.Message | discord.PartialMessage | None
+    ) -> None:
+        guide = await self._guide.get()
+        boss = match_boss(guide, pull.summary.encounter.name) if guide is not None else None
+        analysis = compute_analysis(pull.summary, boss)
         if self.llm is None:
             review = PullReview(status="skipped")
         else:
-            guide = await self._guide.get()
-            boss = match_boss(guide, pull.summary.encounter.name) if guide is not None else None
-            review = await self._ask_llm(self.llm, build_prompt(pull, boss)) or PullReview(status="failed")
+            review = await self._ask_llm(self.llm, build_prompt(pull, boss, analysis)) or PullReview(status="failed")
+        review = review.model_copy(update={"analysis": analysis})
         try:
             await self.bot.api.set_pull_review(guild.id, pull.id, review)
         except APIError:
             logger.warning("Couldn't save the review for pull %s", pull.id, exc_info=True)
-        if message is not None and review.status == "done":
-            await self._update_message(message, review)
-            await self._post_coach_notes(message, pull, review)
+            return
+        if message is not None:
+            embed = build_stats_embed(pull, guide_boss=boss, tanks=analysis.tanks)
+            if review.status == "done":
+                apply_review_to_embed(embed, review)
+            elif review.status == "failed":
+                embed.description = "Coaching notes unavailable. The replay and stats are ready."
+            try:
+                await message.edit(embed=embed)
+            except discord.HTTPException:
+                logger.warning("Couldn't update the announcement for pull %s", pull.id, exc_info=True)
+            if review.status == "done":
+                await self._post_coach_notes(message, pull, review)
 
     @staticmethod
     async def _ask_llm(llm: ChatClient, prompt: str) -> PullReview | None:
@@ -206,15 +231,9 @@ class PullReviewCog(commands.Cog):
         logger.warning("AI pull review reply wasn't valid JSON after %d attempt(s)", MAX_JSON_ATTEMPTS)
         return None
 
-    async def _update_message(self, message: discord.Message, review: PullReview) -> None:
-        embed = message.embeds[0] if message.embeds else discord.Embed()
-        apply_review_to_embed(embed, review)
-        try:
-            await message.edit(embed=embed)
-        except discord.HTTPException:
-            logger.warning("Couldn't edit the pull message %s with its review", message.id, exc_info=True)
-
-    async def _post_coach_notes(self, message: discord.Message, pull: PendingPull, review: PullReview) -> None:
+    async def _post_coach_notes(
+        self, message: discord.Message | discord.PartialMessage, pull: PendingPull, review: PullReview
+    ) -> None:
         """Replies under the stats message with the full coach's notes (once: the review is generated once)."""
         embed = build_coach_embed(pull, review)
         if embed is None:

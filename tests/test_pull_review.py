@@ -1,6 +1,7 @@
 """After-pull review: stats embed formatting, raid-guide matching, AI prompt/JSON handling, the poll loop, and
 the pull-review channel command."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -20,17 +21,20 @@ from sidequest_bot.lib.llm import Reply
 from sidequest_bot.lib.pull_review import (
     GuideAbility,
     GuideBoss,
+    GuideKillTargets,
     GuideRaid,
     RaidGuideData,
     apply_review_to_embed,
     boss_hp_pct_at,
     build_prompt,
     build_stats_embed,
+    compute_analysis,
     death_detail_lines,
     death_timing_summary,
     dispel_stats,
     format_fight_duration,
     is_avoidable,
+    is_avoidable_for_unit,
     kick_stats,
     match_ability,
     match_boss,
@@ -46,8 +50,24 @@ from sidequest_bot.plugins.pull_review import PULL_NOT_FOUND_RETRY, PullReviewCo
 GUILD_ID = 1
 
 
-def _unit(name: str, kind: str = "player", *, spec_id: int | None = None) -> dict:
-    return {"guid": f"Player-{name}", "name": name, "kind": kind, "spec_id": spec_id}
+def _unit(
+    name: str,
+    kind: str = "player",
+    *,
+    spec_id: int | None = None,
+    owner: int | None = None,
+    npc_id: int | None = None,
+    max_hp: int | None = None,
+) -> dict:
+    return {
+        "guid": f"Player-{name}",
+        "name": name,
+        "kind": kind,
+        "spec_id": spec_id,
+        "owner": owner,
+        "npc_id": npc_id,
+        "max_hp": max_hp,
+    }
 
 
 def _summary(**overrides: object) -> PullSummary:
@@ -562,6 +582,8 @@ def _make_cog(*, api: AsyncMock, guild: Mock) -> PullReviewCog:
     cog._http = AsyncMock()
     cog._guide = SimpleNamespace(get=AsyncMock(return_value=None))
     cog._not_found_guild_ids = {}
+    cog._in_flight = {}
+    cog._analysis_lock = asyncio.Lock()
     return cog
 
 
@@ -593,6 +615,75 @@ class TestPollLoop404Backoff:
         assert guild.id not in cog._not_found_guild_ids
 
 
+class TestPullAnnouncement:
+    async def test_new_pulls_announced_once_before_guide_or_model_finishes(self) -> None:
+        guild = Mock(spec=discord.Guild, id=GUILD_ID)
+        channel = Mock(spec=discord.TextChannel, id=42)
+        guild.get_channel.return_value = channel
+        first = Mock(spec=discord.Message, id=201)
+        second = Mock(spec=discord.Message, id=202)
+        channel.send = AsyncMock(side_effect=[first, second])
+        api = AsyncMock()
+        cog = _make_cog(api=api, guild=guild)
+        release = asyncio.Event()
+
+        async def blocked_guide() -> None:
+            await release.wait()
+
+        cog._guide.get = blocked_guide
+        api.list_pending_pulls.return_value = [_pull(channel_id="42")]
+        await cog._poll_loop.coro(cog)
+        await asyncio.sleep(0)
+        api.list_pending_pulls.return_value.append(_pull(id="next", channel_id="42"))
+        await cog._poll_loop.coro(cog)
+        await asyncio.sleep(0)
+        try:
+            assert channel.send.await_count == 2
+            notice = channel.send.await_args_list[0].kwargs
+            assert "Ancient of Decay" in notice["embed"].title
+            assert notice["embed"].description == "New pull found. Analyzing…"
+            assert notice["view"].children[0].url == _pull().url
+            assert api.set_pull_discord.await_args_list[0].args[2].message_id == "201"
+            api.set_pull_review.assert_not_awaited()
+        finally:
+            release.set()
+            await asyncio.gather(*cog._in_flight.values())
+        assert not cog._in_flight
+        for post in (first, second):
+            post.edit.assert_awaited_once()
+            stats = post.edit.await_args.kwargs["embed"]
+            assert stats.description is None
+            assert any(f.name == "Duration" for f in stats.fields)
+
+    async def test_resumed_failed_review_replaces_existing_notice_with_stats(self) -> None:
+        guild = Mock(spec=discord.Guild, id=GUILD_ID)
+        channel = Mock(spec=discord.TextChannel, id=42)
+        guild.get_channel.return_value = channel
+        post = Mock(spec=discord.PartialMessage)
+        channel.get_partial_message.return_value = post
+        cog = _make_cog(api=AsyncMock(), guild=guild)
+        cog.llm = FakeLLM(_reply("bad"), _reply("bad"))
+        await cog._handle_pull(guild, _pull(channel_id="42", discord_message_id="201"))
+        channel.send.assert_not_called()
+        channel.get_partial_message.assert_called_once_with(201)
+        stats = post.edit.await_args.kwargs["embed"]
+        assert "unavailable" in stats.description
+        assert any(f.name == "Duration" for f in stats.fields)
+
+    async def test_late_channel_posts_stats_without_pending_notice(self) -> None:
+        guild = Mock(spec=discord.Guild, id=GUILD_ID)
+        channel = Mock(spec=discord.TextChannel, id=42)
+        guild.get_channel.return_value = channel
+        channel.send = AsyncMock(return_value=Mock(id=201))
+        api = AsyncMock()
+        cog = _make_cog(api=api, guild=guild)
+        await cog._handle_pull(guild, _pull(channel_id="42", review_status="done"))
+        stats = channel.send.await_args.kwargs["embed"]
+        assert stats.description is None
+        assert any(f.name == "Duration" for f in stats.fields)
+        api.set_pull_review.assert_not_awaited()
+
+
 class TestGenerateReviewSkippedAndFailed:
     async def test_no_llm_configured_saves_skipped(self) -> None:
         guild = Mock(spec=discord.Guild)
@@ -606,6 +697,9 @@ class TestGenerateReviewSkippedAndFailed:
         api.set_pull_review.assert_awaited_once()
         saved = api.set_pull_review.await_args.args[2]
         assert saved.status == "skipped"
+        assert saved.analysis is not None
+        assert saved.analysis.boss_max_hp is None
+        assert saved.analysis.tanks == []
 
     async def test_llm_failure_saves_failed(self) -> None:
         guild = Mock(spec=discord.Guild)
@@ -706,3 +800,210 @@ class TestPullsChannelCommand:
 
     def test_group_is_officer_gated(self) -> None:
         assert PullReviewCog.pulls_group.default_permissions == discord.Permissions(manage_guild=True)
+
+
+class TestComputeAnalysisRoles:
+    def test_tank_detected_by_melee_hit_share_and_pets_fold_into_owner(self) -> None:
+        summary = _summary(
+            encounter={"id": 1, "name": "Boss", "success": False, "fight_ms": 100000},
+            units=[
+                _unit("Tank1"),
+                _unit("Healer1"),
+                _unit("DPS1"),
+                _unit("DPS2"),
+                _unit("DPS1Pet", kind="pet", owner=2),
+                _unit("Boss", kind="boss", npc_id=100, max_hp=100000),
+            ],
+            damage_taken=[
+                {"unit": 0, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 90, "amount": 9000},
+                {"unit": 2, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 10, "amount": 1000},
+            ],
+            totals=[
+                {"unit": 0, "damage_done": 1000, "healing_done": 0, "overhealing": 0, "damage_taken": 200},
+                {"unit": 1, "damage_done": 200, "healing_done": 5000, "overhealing": 1000, "damage_taken": 300},
+                {"unit": 2, "damage_done": 4000, "healing_done": 0, "overhealing": 0, "damage_taken": 500},
+                {"unit": 3, "damage_done": 5000, "healing_done": 0, "overhealing": 0, "damage_taken": 200},
+                {"unit": 4, "damage_done": 1500, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
+            ],
+        )
+        analysis = compute_analysis(summary, None)
+
+        assert analysis.tanks == [0]
+        assert analysis.healers == [1]
+        assert analysis.dps == [2, 3]
+
+        dps1 = next(p for p in analysis.players if p.unit == 2)
+        assert dps1.dps == 55  # 4000 + the pet's 1500, over the 100s fight
+
+        dps2 = next(p for p in analysis.players if p.unit == 3)
+        assert dps2.dps == 50
+
+        healer = next(p for p in analysis.players if p.unit == 1)
+        assert healer.hps == 40  # (5000 - 1000 overhealing) / 100s
+
+        tank = next(p for p in analysis.players if p.unit == 0)
+        assert tank.role == "tank"
+        assert tank.need is None
+        assert tank.verdict is None
+
+    def test_at_most_three_tanks_most_hits_first(self) -> None:
+        summary = _summary(
+            units=[_unit(f"Player{i}") for i in range(5)] + [_unit("Boss", kind="boss", npc_id=100, max_hp=1000)],
+            damage_taken=[
+                {"unit": 0, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 40, "amount": 1},
+                {"unit": 1, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 30, "amount": 1},
+                {"unit": 2, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 20, "amount": 1},
+                {"unit": 3, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 9, "amount": 1},
+                {"unit": 4, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 1, "amount": 1},
+            ],
+        )
+        analysis = compute_analysis(summary, None)
+        assert analysis.tanks == [0, 1, 2]  # 40/100, 30/100, 20/100 all clear 15%; 9/100 and 1/100 don't
+
+
+class TestKillTargets:
+    def test_guide_kill_targets_are_used_when_present(self) -> None:
+        summary = _summary(
+            encounter={"id": 1, "name": "Boss", "success": False, "fight_ms": 1000},
+            units=[_unit("DPS1"), _unit("Boss", kind="boss", max_hp=100000)],
+            totals=[{"unit": 0, "damage_done": 0, "healing_done": 0, "overhealing": 0, "damage_taken": 0}],
+        )
+        guide_boss = GuideBoss(name="Boss", kill_targets=GuideKillTargets(reasonable=100, stretch=50, optimal=25))
+        analysis = compute_analysis(summary, guide_boss)
+        assert analysis.targets is not None
+        assert analysis.targets.source == "guide"
+        assert analysis.targets.seconds.reasonable == 100
+        assert analysis.targets.seconds.optimal == 25
+        assert analysis.targets.raid_dps.reasonable == 1000
+        assert analysis.targets.raid_dps.stretch == 2000
+        assert analysis.targets.raid_dps.optimal == 4000
+
+    def test_derived_kill_targets_without_a_guide_entry(self) -> None:
+        summary = _summary(
+            encounter={"id": 1, "name": "Boss", "success": False, "fight_ms": 1000},
+            units=[_unit("DPS1"), _unit("DPS2"), _unit("Boss", kind="boss", max_hp=90000)],
+            totals=[
+                {"unit": 0, "damage_done": 0, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
+                {"unit": 1, "damage_done": 0, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
+            ],
+        )
+        analysis = compute_analysis(summary, None)
+        assert analysis.targets is not None
+        assert analysis.targets.source == "derived"
+        assert analysis.targets.raid_dps.reasonable == 900  # 450 benchmark * 2 DPS players
+        assert analysis.targets.raid_dps.stretch == 1200
+        assert analysis.targets.raid_dps.optimal == 1600
+        assert analysis.targets.seconds.reasonable == 100  # 90000 / 900
+        assert analysis.targets.seconds.optimal == 56  # round(90000 / 1600)
+
+    def test_targets_are_none_when_boss_max_hp_is_unknown(self) -> None:
+        summary = _summary(units=[_unit("DPS1")])
+        analysis = compute_analysis(summary, None)
+        assert analysis.boss_max_hp is None
+        assert analysis.targets is None
+        dps1 = next(p for p in analysis.players if p.unit == 0)
+        assert dps1.need is None
+        assert dps1.verdict is None
+
+
+class TestVerdictTiers:
+    def test_optimal_stretch_reasonable_and_short(self) -> None:
+        summary = _summary(
+            encounter={"id": 1, "name": "Boss", "success": False, "fight_ms": 1000},
+            units=[
+                _unit("Optimal"),
+                _unit("Stretch"),
+                _unit("Reasonable"),
+                _unit("Short"),
+                _unit("Boss", kind="boss", max_hp=4000),
+            ],
+            totals=[
+                {"unit": 0, "damage_done": 500, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
+                {"unit": 1, "damage_done": 250, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
+                {"unit": 2, "damage_done": 150, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
+                {"unit": 3, "damage_done": 50, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
+            ],
+        )
+        guide_boss = GuideBoss(name="Boss", kill_targets=GuideKillTargets(reasonable=10, stretch=5, optimal=2))
+        analysis = compute_analysis(summary, guide_boss)
+        # raid_dps: 400/800/2000; 4 DPS players, no tanks/healers -> need 100/200/500 each
+        by_unit = {p.unit: p for p in analysis.players}
+        assert by_unit[0].dps == 500
+        assert by_unit[0].verdict == "optimal"
+        assert by_unit[1].dps == 250
+        assert by_unit[1].verdict == "stretch"
+        assert by_unit[2].dps == 150
+        assert by_unit[2].verdict == "reasonable"
+        assert by_unit[3].dps == 50
+        assert by_unit[3].verdict == "short"
+
+
+class TestFrontAbilityAvoidable:
+    FRONT_ABILITY = GuideAbility(name="Cone", spell_id=10, front=True)
+
+    def test_front_ability_is_never_avoidable_for_a_tank(self) -> None:
+        assert is_avoidable_for_unit(self.FRONT_ABILITY, is_tank=True) is False
+
+    def test_front_ability_is_always_avoidable_for_anyone_else(self) -> None:
+        assert is_avoidable_for_unit(self.FRONT_ABILITY, is_tank=False) is True
+
+    def test_front_hit_on_the_tank_is_not_called_out_but_the_same_hit_on_dps_is(self) -> None:
+        summary = _summary(
+            units=[_unit("Tank1"), _unit("DPS1"), _unit("Boss", kind="boss", npc_id=100)],
+            damage_taken=[
+                {"unit": 0, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 90, "amount": 1},
+                {"unit": 1, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 10, "amount": 1},
+                {"unit": 0, "spell_id": 10, "spell": "Cone", "source_npc_id": 100, "hits": 3, "amount": 300},
+                {"unit": 1, "spell_id": 10, "spell": "Cone", "source_npc_id": 100, "hits": 2, "amount": 500},
+            ],
+        )
+        guide_boss = GuideBoss(name="Boss", npc_id=100, abilities=[self.FRONT_ABILITY])
+        analysis = compute_analysis(summary, guide_boss)
+        assert analysis.tanks == [0]
+        avoidable = [c for c in analysis.callouts if c.kind == "avoidable"]
+        assert len(avoidable) == 1
+        assert avoidable[0].unit == 1
+        assert avoidable[0].text == "DPS1 stood in Cone: 2 hits, 500 damage"
+
+
+class TestCalloutOrderAndFormat:
+    def test_deaths_then_avoidable_then_low_dps_then_low_hps(self) -> None:
+        summary = _summary(
+            encounter={"id": 1, "name": "Boss", "success": False, "fight_ms": 1000},
+            units=[
+                _unit("Tank1"),
+                _unit("Healer1"),
+                _unit("DPS1"),
+                _unit("Boss", kind="boss", npc_id=100, max_hp=1000),
+            ],
+            deaths=[
+                {"unit": 0, "t": 1000, "killing_blow": {"spell": "Flame Breath", "amount": 1}},
+                {"unit": 1, "t": 500, "killing_blow": {"spell": "Fireball", "amount": 1}},
+            ],
+            damage_taken=[
+                {"unit": 0, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 90, "amount": 1},
+                {"unit": 2, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 10, "amount": 1},
+                {"unit": 0, "spell_id": 10, "spell": "Cone", "source_npc_id": 100, "hits": 3, "amount": 300},
+                {"unit": 2, "spell_id": 10, "spell": "Cone", "source_npc_id": 100, "hits": 2, "amount": 500},
+            ],
+            totals=[
+                {"unit": 0, "damage_done": 0, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
+                {"unit": 1, "damage_done": 0, "healing_done": 100, "overhealing": 0, "damage_taken": 0},
+                {"unit": 2, "damage_done": 50, "healing_done": 0, "overhealing": 0, "damage_taken": 1000},
+            ],
+        )
+        guide_boss = GuideBoss(
+            name="Boss",
+            npc_id=100,
+            abilities=[GuideAbility(name="Cone", spell_id=10, front=True)],
+            kill_targets=GuideKillTargets(reasonable=10, stretch=5, optimal=2),
+        )
+        analysis = compute_analysis(summary, guide_boss)
+        kinds = [c.kind for c in analysis.callouts]
+        assert kinds == ["death", "death", "avoidable", "low_dps", "low_hps"]
+        texts = [c.text for c in analysis.callouts]
+        assert texts[0] == "Healer1 died to Fireball at 0:00"
+        assert texts[1] == "Tank1 died to Flame Breath at 0:01"
+        assert texts[2] == "DPS1 stood in Cone: 2 hits, 500 damage"
+        assert texts[3] == "DPS1: 50 DPS, needs 100 for a 0:10 kill"
+        assert texts[4] == "Healer1: 200 HPS, needs 750 (their share of the raid's healing)"

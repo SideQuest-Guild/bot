@@ -188,10 +188,9 @@ lives there.
   (tanks) or damage (everyone else), and a bar chart where better points right. Changes too small to tell apart from
   the sim's random variation show as "about the same". When a ring or trinket is tried in both slots, the reply names
   the best one. Level 55+ only; healers, enhancement shamans and warlocks can't be simmed yet.
-- **After-pull review.** Seconds after a raid wipe or kill, the bot posts a quick recap in the pull channel: who
-  died and to what, the biggest (or most avoidable) damage taken, and how long the fight lasted, with an **Open
-  review** button to the full 2D replay on the site. Once the AI helper has looked it over, the same message gets a
-  one-line takeaway and a short "next pull" checklist.
+- **After-pull review.** When Companion uploads a wipe or kill, the bot posts “New pull found. Analyzing…”
+  in the pull channel. **Open review** takes you straight to the replay. The same post updates with deaths,
+  damage taken, duration and, when available, a takeaway and a short checklist for the next pull.
 
 ## Commands for officers
 

@@ -580,7 +580,12 @@ def build_prompt(pull: PendingPull, guide_boss: GuideBoss | None, analysis: Pull
         "excluded for tanks) hitting the tank is expected damage, never a mistake to call out.\n"
         "Reply with strict JSON matching this shape exactly, nothing else (no markdown fences, no commentary):\n"
         f"{_RESPONSE_SHAPE}\n"
-        '"next_pull" holds at most 3 concrete changes for the next attempt.'
+        + (
+            "This pull killed the boss: the headline congratulates the raid in one line, the notes say what to "
+            'tighten for a cleaner, faster kill next time, and "next_pull" is an empty list.'
+            if encounter.success
+            else '"next_pull" holds at most 3 concrete changes for the next attempt.'
+        )
     )
     return "\n".join(lines)
 
@@ -666,9 +671,23 @@ TANK_MELEE_HIT_SHARE = 0.15
 """A player taking at least this share of the primary boss's total melee hits counts as a tank."""
 MAX_TANKS = 3
 TIER_NAMES: tuple[str, str, str] = ("reasonable", "stretch", "optimal")
-BENCHMARK_DPS: dict[str, int] = {"reasonable": 450, "stretch": 600, "optimal": 800}
-"""Derived kill targets' per-DPS-player benchmark (Onyxia's guide targets ÷ a 28-DPS raid, rounded)."""
-HEALER_SHARE_MULTIPLIERS: dict[str, float] = {"reasonable": 0.75, "stretch": 1.0, "optimal": 1.25}
+BENCHMARK_DPS: dict[str, int] = {"reasonable": 300, "stretch": 400, "optimal": 525}
+"""Derived kill targets' per-DPS-player benchmark, from the guild's own pulls.
+
+Every DPS player active for most of the fight across the guild's first 21 raid pulls (Onyxia, Barrow Deeps;
+December 2026) ran 287 / 326 / 401 / 515 / 574 DPS at the 10th / 20th / 50th / 80th / 90th percentile in 10-player
+pulls, 287 / 347 / 449 / 577 / 667 in 40-player ones. So reasonable is about the 15th percentile (falling short means
+clearly behind the rest of the guild), stretch about the median, optimal the top fifth. The guild's 10-player kills
+ran 2,500-2,960 raid DPS; these give about 2,150 / 2,750 / 3,500 for a 6-DPS group. Raise them as gear improves.
+"""
+HEALER_SHARE_MULTIPLIERS: dict[str, float] = {"reasonable": 0.6, "stretch": 0.9, "optimal": 1.25}
+"""Healer tiers as a multiple of an even split of the healers' combined effective healing.
+
+Healing follows incoming damage, so a fixed HPS target can't be met by healing harder. Measured against their
+co-healers instead: across the same pulls a healer ran 0.28-1.81x the healers' average, with 2 of 73 under 0.6x.
+"""
+MIN_HEALERS_TO_COMPARE = 2
+"""A lone healer has nobody to be measured against, so gets no HPS target."""
 
 
 def is_avoidable_for_unit(ability: GuideAbility | None, *, is_tank: bool) -> bool:
@@ -818,19 +837,14 @@ def _dps_need(targets: KillTargets | None, *, tanks_healers_dps: int, n_dps: int
     )
 
 
-def _healer_need(summary: PullSummary, folded: dict[int, dict[str, int]], healers: list[int]) -> TierValues | None:
-    """HPS a healer needs per tier (an even share of the raid's incoming damage), or ``None`` with no healers."""
-    if not healers:
+def _healer_need(healer_hps: list[int]) -> TierValues | None:
+    """HPS a healer needs per tier (multiples of an even split of the healers' healing).
+
+    ``None`` with fewer than :data:`MIN_HEALERS_TO_COMPARE` healers or no healing.
+    """
+    if len(healer_hps) < MIN_HEALERS_TO_COMPARE or sum(healer_hps) <= 0:
         return None
-    fight_s = max(summary.encounter.fight_ms, 0) / 1000.0
-    if fight_s <= 0:
-        return None
-    total_damage_taken = sum(
-        folded.get(i, {"damage_taken": 0})["damage_taken"]
-        for i, unit in enumerate(summary.units)
-        if unit.kind == "player"
-    )
-    share = (total_damage_taken / fight_s) / len(healers)
+    share = sum(healer_hps) / len(healer_hps)
     return TierValues(**{tier: max(0, round(HEALER_SHARE_MULTIPLIERS[tier] * share)) for tier in TIER_NAMES})
 
 
@@ -893,7 +907,7 @@ def _low_hps_callouts(players: list[PlayerThroughput]) -> list[Callout]:
     for player in players:
         if player.role == "healer" and player.verdict == "short" and player.need is not None:
             text = (
-                f"{player.name}: {player.hps} HPS, needs {player.need.reasonable} (their share of the raid's healing)"
+                f"{player.name}: {player.hps} HPS, needs {player.need.reasonable} (their share of the healers' healing)"
             )
             callouts.append(Callout(kind="low_hps", unit=player.unit, name=player.name, text=text))
     return callouts
@@ -920,7 +934,7 @@ def compute_analysis(summary: PullSummary, guide_boss: GuideBoss | None) -> Pull
     n_dps = len(dps)
     targets = _kill_targets(boss_max_hp, guide_boss, tanks_healers_dps=tanks_healers_dps, n_dps=n_dps)
     dps_need = _dps_need(targets, tanks_healers_dps=tanks_healers_dps, n_dps=n_dps)
-    healer_need = _healer_need(summary, folded, healers)
+    healer_need = _healer_need([throughput_by_unit[i][1] for i in healers])
 
     players: list[PlayerThroughput] = []
     for i, unit in enumerate(summary.units):

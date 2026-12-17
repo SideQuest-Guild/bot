@@ -731,6 +731,28 @@ class TestGenerateReviewSkippedAndFailed:
         assert edited_embed.description == "Wipe at 42%"
         message.reply.assert_not_awaited()  # no role or player notes: nothing more to post
 
+    async def test_a_kill_saves_and_posts_no_next_pull_plan(self) -> None:
+        guild = Mock(spec=discord.Guild)
+        guild.id = GUILD_ID
+        api = AsyncMock()
+        cog = _make_cog(api=api, guild=guild)
+        cog.llm = FakeLLM(_reply('{"status": "done", "headline": "Down!", "next_pull": ["Spread more"]}'))
+        message = Mock(spec=discord.Message)
+        message.edit = AsyncMock()
+        message.reply = AsyncMock()
+        kill = _summary(
+            encounter={"id": 3021, "name": "Ancient of Decay", "success": True, "fight_ms": 191000},
+            boss_hp_pct_end=0,
+        )
+
+        await cog._generate_review(guild, _pull(summary=kill), message)
+
+        saved = api.set_pull_review.await_args.args[2]
+        assert saved.headline == "Down!"
+        assert saved.next_pull == []
+        edited_embed = message.edit.await_args.kwargs["embed"]
+        assert all(f.name != "Next pull" for f in edited_embed.fields)
+
     async def test_done_review_replies_with_the_coachs_notes(self) -> None:
         guild = Mock(spec=discord.Guild)
         guild.id = GUILD_ID
@@ -912,11 +934,11 @@ class TestKillTargets:
         analysis = compute_analysis(summary, None)
         assert analysis.targets is not None
         assert analysis.targets.source == "derived"
-        assert analysis.targets.raid_dps.reasonable == 900  # 450 benchmark * 2 DPS players
-        assert analysis.targets.raid_dps.stretch == 1200
-        assert analysis.targets.raid_dps.optimal == 1600
-        assert analysis.targets.seconds.reasonable == 100  # 90000 / 900
-        assert analysis.targets.seconds.optimal == 56  # round(90000 / 1600)
+        assert analysis.targets.raid_dps.reasonable == 600  # 300 benchmark * 2 DPS players
+        assert analysis.targets.raid_dps.stretch == 800
+        assert analysis.targets.raid_dps.optimal == 1050
+        assert analysis.targets.seconds.reasonable == 150  # 90000 / 600
+        assert analysis.targets.seconds.optimal == 86  # round(90000 / 1050)
 
     def test_targets_are_none_when_boss_max_hp_is_unknown(self) -> None:
         summary = _summary(units=[_unit("DPS1")])
@@ -997,6 +1019,7 @@ class TestCalloutOrderAndFormat:
                 _unit("Healer1"),
                 _unit("DPS1"),
                 _unit("Boss", kind="boss", npc_id=100, max_hp=1000),
+                _unit("Healer2"),
             ],
             deaths=[
                 {"unit": 0, "t": 1000, "killing_blow": {"spell": "Flame Breath", "amount": 1}},
@@ -1012,6 +1035,7 @@ class TestCalloutOrderAndFormat:
                 {"unit": 0, "damage_done": 0, "healing_done": 0, "overhealing": 0, "damage_taken": 0},
                 {"unit": 1, "damage_done": 0, "healing_done": 100, "overhealing": 0, "damage_taken": 0},
                 {"unit": 2, "damage_done": 50, "healing_done": 0, "overhealing": 0, "damage_taken": 1000},
+                {"unit": 4, "damage_done": 0, "healing_done": 1800, "overhealing": 0, "damage_taken": 0},
             ],
         )
         guide_boss = GuideBoss(
@@ -1028,4 +1052,5 @@ class TestCalloutOrderAndFormat:
         assert texts[1] == "Tank1 died to Flame Breath at 0:01"
         assert texts[2] == "DPS1 stood in Cone: 2 hits, 500 damage"
         assert texts[3] == "DPS1: 50 DPS, needs 100 for a 0:10 kill"
-        assert texts[4] == "Healer1: 200 HPS, needs 750 (their share of the raid's healing)"
+        # Healers' even share is (200 + 1800) / 2 = 1000 HPS; reasonable is 0.6x that.
+        assert texts[4] == "Healer1: 200 HPS, needs 600 (their share of the healers' healing)"

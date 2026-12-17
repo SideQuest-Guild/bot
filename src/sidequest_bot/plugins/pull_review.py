@@ -193,7 +193,11 @@ class PullReviewCog(commands.Cog):
             review = PullReview(status="skipped")
         else:
             review = await self._ask_llm(self.llm, build_prompt(pull, boss, analysis)) or PullReview(status="failed")
-        review = review.model_copy(update={"analysis": analysis})
+        # A kill has no next attempt: the page and Discord show the kill instead of a plan.
+        update: dict[str, object] = {"analysis": analysis}
+        if pull.summary.encounter.success:
+            update["next_pull"] = []
+        review = review.model_copy(update=update)
         try:
             await self.bot.api.set_pull_review(guild.id, pull.id, review)
         except APIError:

@@ -4,19 +4,20 @@ Every ``CHECK_INTERVAL_SECONDS``, for each guild with ``market_report_channel_id
 after 10:00 America/Chicago and today (Central date) hasn't been posted yet (``GuildConfig.market_report_last_day``),
 fetch the daily report via the bot-key ``market-report`` endpoint. No report yet, or one older than
 ``MARKET_STALE_HOURS``, skips this tick and retries the next one without marking the day posted. Otherwise the bot
-posts one message with two embeds (gathering, then crafting) and a link view, then marks the day posted so a
+posts one message with a market pulse, gathering, crafting and links, then marks the day posted so a
 restart or a second tick that same day never double-posts.
 
 Gathering picks are grouped by profession (Herbalism, Mining, Skinning, Fishing, Cloth) with at most one pick per
 level band (``1-24``, ``25-44``, ``45-60``), lowest band first, each band's best pick being the first one in it
-(sections already rank best first). Crafting picks show each profession's top two. Both embeds trim picks to stay
+(sections already rank best first). Crafting picks show each profession's top two. Trim whole picks to stay
 under Discord's per-field (1024) and per-message (6000) character limits.
 """
 
 import logging
-from datetime import datetime, time
-from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Final
+import re
+from datetime import datetime, time, timedelta
+from statistics import median
+from typing import TYPE_CHECKING, Final
 from zoneinfo import ZoneInfo
 
 import discord
@@ -26,15 +27,13 @@ from discord.ext import commands, tasks
 from sidequest_bot.api_client import APIError, NotFoundError
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, link_button, link_view, make_embed
-from sidequest_bot.plugins.auctions import format_price
-from sidequest_bot.plugins.items import ITEM_PAGE_URL
+from sidequest_bot.plugins.auctions import auction_base_url, format_price, report_house_id, terminal_url
 from sidequest_common.schemas import GuildConfigUpdate
-from sidequest_common.settings import WebSettings
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
-    from sidequest_common.schemas import MarketCraftPick, MarketGatherPick, MarketReport
+    from sidequest_common.schemas import MarketCraftPick, MarketGatherPick, MarketItemRef, MarketReport
 
 logger = logging.getLogger(__name__)
 
@@ -70,10 +69,7 @@ EMBED_TOTAL_LIMIT = 6000
 """Discord's hard cap on the combined length of every embed in one message."""
 
 
-@lru_cache(maxsize=1)
-def _web_settings() -> WebSettings:
-    """``WebSettings`` (``WEB_*`` env vars), shared with the API: ``BASE_URL`` for report links."""
-    return WebSettings()
+MAX_FIELDS = 25
 
 
 def should_post(now: datetime, last_day: str | None) -> str | None:
@@ -155,80 +151,88 @@ def format_cooldown(cooldown_hours: float | None) -> str | None:
     return f"Once every {hours} hours."
 
 
-def gather_pick_lines(pick: MarketGatherPick) -> tuple[str, str]:
-    """A gathering pick's two lines: level, name, price and change; then zones, skill and sale rate."""
+def _item_links(item: MarketItemRef, base_url: str, house_id: int | None) -> str:
+    name = re.sub(r"([\\*_~`|\[\]])", r"\\\1", item.name)
+    chart = terminal_url(base_url, house_id, item_id=item.item_id)
+    return f"**[{name}]({base_url}/items/detail/?id={item.item_id})** · [Chart]({chart})"
+
+
+def gather_pick_lines(pick: MarketGatherPick, base_url: str, house_id: int | None) -> tuple[str, str]:
+    """Level range, price and demand, followed by the gathering route."""
+    item = _item_links(pick.item, base_url, house_id)
     change = format_change(pick.change_pct)
-    change_suffix = f", {change}" if change else ""
-    url = ITEM_PAGE_URL.format(item_id=pick.item.item_id)
-    price_text = f"{format_money(pick.price)} each{change_suffix}"
-    line1 = f"`Lvl {pick.min_level}-{pick.max_level}` **[{pick.item.name}]({url})** {price_text}"
-    parts = [f"{', '.join(zone.name for zone in pick.zones)}."]
+    price = f"{format_money(pick.price)} each" + (f", {change}" if change else "")
+    zones = ", ".join(zone.name for zone in pick.zones[:2])
+    parts = [f"{format_sold_per_day(pick.sold_per_day)} sold/day"]
     if pick.skill:
-        parts.append(f"Skill {pick.skill}.")
-    parts.append(f"{format_sold_per_day(pick.sold_per_day)} sold a day.")
-    return line1, " ".join(parts)
+        parts.append(f"Skill {pick.skill}")
+    if zones:
+        parts.append(zones)
+    return f"`Lvl {pick.min_level}-{pick.max_level}` {item} · {price}", " · ".join(parts)
 
 
-def craft_pick_lines(pick: MarketCraftPick) -> tuple[str, str]:
-    """A crafting pick's two lines: name and profit a craft; then materials cost, sell price and sale rate."""
-    url = ITEM_PAGE_URL.format(item_id=pick.item.item_id)
+def craft_pick_lines(pick: MarketCraftPick, base_url: str, house_id: int | None) -> tuple[str, str]:
+    """Net profit per craft, material cost, unit price, demand and any cooldown."""
+    item = _item_links(pick.item, base_url, house_id)
     sign = "+" if pick.profit >= 0 else "-"
-    line1 = f"**[{pick.item.name}]({url})** {sign}{format_money(abs(pick.profit))} profit a craft"
+    line1 = f"{item} · {sign}{format_money(abs(pick.profit))} net/craft"
     line2 = (
-        f"Materials {format_money(pick.mats_cost)}. Sells for {format_money(pick.price)}. "
-        f"{format_sold_per_day(pick.sold_per_day)} sold a day."
+        f"Mats {format_money(pick.mats_cost)} · {format_money(pick.price)} each · "
+        f"{format_sold_per_day(pick.sold_per_day)} sold/day"
     )
-    if (cooldown := format_cooldown(pick.cooldown_hours)) is not None:
-        line2 = f"{line2} {cooldown}"
+    if cooldown := format_cooldown(pick.cooldown_hours):
+        line2 = f"{line2} · {cooldown}"
     return line1, line2
 
 
-class _Section:
-    """One profession's embed field in progress: its picks and how to render two lines per pick."""
-
-    def __init__(self, profession: str, items: Sequence[Any], line_pair: Callable[[Any], tuple[str, str]]) -> None:
-        self.profession = profession
-        self.items = list(items)
-        self._line_pair = line_pair
-
-    def value(self) -> str | None:
-        """The field's value (two lines per remaining item), or ``None`` if every item was trimmed away."""
-        if not self.items:
-            return None
-        lines: list[str] = []
-        for item in self.items:
-            lines.extend(self._line_pair(item))
-        return "\n".join(lines)
-
-
-def _trim_to_field_limit(section: _Section) -> None:
-    """Drop this section's last (lowest-priority) item until its value fits one embed field."""
-    while section.items:
-        value = section.value()
-        if value is not None and len(value) <= FIELD_VALUE_LIMIT:
-            return
-        section.items = section.items[:-1]
-
-
-def _total_length(title: str, description: str, sections: Sequence[_Section], footer: str) -> int:
-    """Discord's embed-length accounting (title + description + field name/value pairs + footer), both embeds."""
-    total = len(title) + len(description) + len(footer)
-    for section in sections:
-        value = section.value()
-        if value is not None:
-            total += len(section.profession) + len(value)
-    return total
+def _pulse(report: MarketReport, base_url: str, house_id: int | None) -> str:
+    """Use only guild report figures. A material can also be a craft, so count each item once."""
+    picks = {p.item.item_id: p for section in (*report.gathering, *report.crafting) for p in section.picks}
+    lines = [f"**Market pulse** · {report.house_name}"]
+    if picks:
+        value = sum(p.price * p.sold_per_day for p in picks.values())
+        noun = "item" if len(picks) == 1 else "items"
+        lines.append(f"Est. sales across {len(picks)} report {noun}: **{format_money(round(value))}/day**")
+    moves = []
+    yesterday = report.period_end - timedelta(days=1)
+    for pick in picks.values():
+        if len(pick.trend) <= 1:
+            continue
+        before, after = pick.trend[-2], pick.trend[-1]
+        if before.day == yesterday and after.day == report.period_end and before.price > 0 and after.price > 0:
+            moves.append((after.price / before.price - 1) * 100)
+    if moves:
+        noun = "item" if len(moves) == 1 else "items"
+        lines.append(
+            f"Median 24h move: **{median(moves):+.1f}%** ({len(moves)} {noun}, through {report.period_end} UTC)"
+        )
+    if report.risers or report.fallers:
+        lines.append("**Biggest moves vs. prior 7-day median**")
+        for mover in (*report.risers[:2], *report.fallers[:2]):
+            item = _item_links(mover.item, base_url, house_id)
+            lines.append(f"`{mover.change_pct:+.1f}%` {item} · {format_money(mover.price)}")
+    else:
+        lines.append("No qualifying price moves.")
+    pulse = terminal_url(base_url, house_id, view="pulse")
+    flips = terminal_url(base_url, house_id, view="flips")
+    lines.append(f"**Terminal beta** · [24h index and gold traded]({pulse}) · [Top flips]({flips})")
+    lines.append("Charts and flips require the beta role. Item names open the regular item page.")
+    return "\n".join(lines)
 
 
-def _trim_to_total_limit(title: str, description: str, sections: list[_Section], footer: str) -> None:
-    """Shrink sections, largest first, until the whole message fits Discord's combined embed limit."""
-    for section in sections:
-        _trim_to_field_limit(section)
-    while _total_length(title, description, sections, footer) > EMBED_TOTAL_LIMIT:
-        candidates = [section for section in sections if section.items]
-        if not candidates:
-            return
-        max(candidates, key=lambda section: len(section.items)).items.pop()
+def _add_picks(embeds: list[discord.Embed], fields: list[tuple[discord.Embed, str, list[str]]]) -> None:
+    """Keep each profession's best pick before spending the remaining space on additional picks."""
+    remaining = EMBED_TOTAL_LIMIT - sum(map(len, embeds))
+    for _, _, rows in fields:
+        while rows and len("\n".join(rows)) > FIELD_VALUE_LIMIT:
+            rows.pop()
+    total = sum(len(name) + len("\n".join(rows)) for _, name, rows in fields if rows)
+    while total > remaining:
+        _, name, rows = max(fields, key=lambda field: len(field[2]))
+        total -= len(rows.pop()) + (1 if rows else len(name))
+    for embed, name, rows in fields:
+        if rows:
+            embed.add_field(name=name, value="\n".join(rows), inline=False)
 
 
 def data_age(data_at: datetime, now: datetime) -> str:
@@ -239,45 +243,48 @@ def data_age(data_at: datetime, now: datetime) -> str:
     return f"Data from {hours} hour{'' if hours == 1 else 's'} ago."
 
 
-def build_report_embeds(
-    report: MarketReport, base_url: str, *, now: datetime | None = None
-) -> tuple[discord.Embed, discord.Embed]:
-    """The report's two embeds: gathering (with its link and intro) and crafting (with the footer and timestamp)."""
+def build_report_embeds(report: MarketReport, base_url: str, *, now: datetime | None = None) -> list[discord.Embed]:
+    """The same guild-safe report for the scheduled post and the moderator preview."""
     now = now or discord.utils.utcnow()
-    gather_by_profession = {section.profession: section for section in report.gathering}
-    gather_sections = [
-        _Section(profession, band_picks(gather_by_profession[profession].picks), gather_pick_lines)
-        for profession in GATHER_PROFESSIONS
-        if profession in gather_by_profession
+    house_id = report_house_id(report.house_name)
+    pulse = make_embed(
+        title=f"Market report for {now.astimezone(GUILD_TZ):%A, %B %-d}",
+        description=_pulse(report, base_url, house_id),
+        color=Colors.SITE_GOLD,
+        timestamp=False,
+    )
+    pulse.url = f"{base_url}/market/"
+    gather = make_embed(title="Gathering", color=Colors.SITE_GOLD, timestamp=False)
+    craft = make_embed(title="Crafting", color=Colors.SITE_GOLD, timestamp=False)
+    craft.set_footer(text=f"{report.house_name}. {data_age(report.data_at, now)}")
+    craft.timestamp = report.data_at
+    embeds = [pulse, gather, craft]
+    by_profession = {section.profession: section.picks for section in report.gathering}
+    fields = [
+        (gather, name, ["\n".join(gather_pick_lines(p, base_url, house_id)) for p in band_picks(by_profession[name])])
+        for name in GATHER_PROFESSIONS
+        if name in by_profession
     ]
-    craft_sections = [
-        _Section(section.profession, section.picks[:MAX_CRAFT_PICKS], craft_pick_lines) for section in report.crafting
-    ]
-
-    title = f"Market report for {now.astimezone(GUILD_TZ):%A, %B %-d}"
-    description = "What sells on our auction house today. Prices are what items sold for in the last two weeks."
-    footer = f"{report.house_name}. {data_age(report.data_at, now)}"
-    _trim_to_total_limit(title, description, [*gather_sections, *craft_sections], footer)
-
-    gather_embed = make_embed(title=title, description=description, color=Colors.SITE_GOLD, timestamp=False)
-    gather_embed.url = f"{base_url}/market/"
-    for section in gather_sections:
-        if (value := section.value()) is not None:
-            gather_embed.add_field(name=section.profession, value=value, inline=False)
-
-    craft_embed = make_embed(title="Crafting", color=Colors.SITE_GOLD, timestamp=False)
-    for section in craft_sections:
-        if (value := section.value()) is not None:
-            craft_embed.add_field(name=section.profession, value=value, inline=False)
-    craft_embed.set_footer(text=footer)
-    craft_embed.timestamp = report.data_at
-
-    return gather_embed, craft_embed
+    fields.extend(
+        (
+            craft,
+            section.profession,
+            ["\n".join(craft_pick_lines(p, base_url, house_id)) for p in section.picks[:MAX_CRAFT_PICKS]],
+        )
+        for section in report.crafting[:MAX_FIELDS]
+    )
+    _add_picks(embeds, fields)
+    visible = [embed for embed in embeds if embed is pulse or embed.fields]
+    if visible[-1] is not craft:
+        visible[-1].set_footer(text=craft.footer.text)
+        visible[-1].timestamp = report.data_at
+    return visible
 
 
-def build_report_view(base_url: str) -> discord.ui.View:
-    """A view holding the report's "Full report" and "This week" link buttons."""
+def build_report_view(base_url: str, house_id: int | None) -> discord.ui.View:
+    """The beta terminal and both guild reports."""
     return link_view(
+        link_button("Open terminal (beta)", terminal_url(base_url, house_id)),
         link_button("Full report", f"{base_url}/market/"),
         link_button("This week", f"{base_url}/market/?view=week"),
     )
@@ -339,12 +346,11 @@ class MarketReportCog(commands.Cog):
     async def _post_report(
         self, guild: discord.Guild, channel: discord.TextChannel, report: MarketReport, today: str
     ) -> None:
-        base_url = _web_settings().BASE_URL
-        gather_embed, craft_embed = build_report_embeds(report, base_url)
+        base_url = auction_base_url()
         try:
             await channel.send(
-                embeds=[gather_embed, craft_embed],
-                view=build_report_view(base_url),
+                embeds=build_report_embeds(report, base_url),
+                view=build_report_view(base_url, report_house_id(report.house_name)),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except discord.HTTPException:
@@ -387,10 +393,11 @@ class MarketReportCog(commands.Cog):
         if report is None:
             await interaction.followup.send("No market data yet.", ephemeral=True)
             return
-        base_url = _web_settings().BASE_URL
-        gather_embed, craft_embed = build_report_embeds(report, base_url)
+        base_url = auction_base_url()
         await interaction.followup.send(
-            embeds=[gather_embed, craft_embed], view=build_report_view(base_url), ephemeral=True
+            embeds=build_report_embeds(report, base_url),
+            view=build_report_view(base_url, report_house_id(report.house_name)),
+            ephemeral=True,
         )
 
 

@@ -33,6 +33,8 @@ from sidequest_common.schemas import (
     MarketGatherPick,
     MarketGatherSection,
     MarketItemRef,
+    MarketMover,
+    MarketPoint,
     MarketReport,
     MarketZone,
 )
@@ -199,69 +201,73 @@ class TestDataAge:
 class TestGatherPickLines:
     def test_lines_match_the_contract_format(self) -> None:
         pick = _gather_pick()
-        line1, line2 = gather_pick_lines(pick)
+        line1, line2 = gather_pick_lines(pick, BASE_URL, 110)
 
-        assert line1 == f"`Lvl 10-30` **[Kingsblood]({BASE_URL}/items/detail/?id=1)** 48s each, up 12%"
-        assert line2 == "Arathi Highlands, Stranglethorn Vale. Skill 125. 210 sold a day."
+        assert f"`Lvl 10-30` **[Kingsblood]({BASE_URL}/items/detail/?id=1)**" in line1
+        assert f"[Chart]({BASE_URL}/terminal/?house=110&item=1)" in line1
+        assert line1.endswith("48s each, up 12%")
+        assert line2 == "210 sold/day · Skill 125 · Arathi Highlands, Stranglethorn Vale"
 
     def test_no_skill_clause_when_skill_is_zero(self) -> None:
         pick = _gather_pick(skill=0, zones=[_zone("Elwynn Forest", 1, 10)])
-        _line1, line2 = gather_pick_lines(pick)
-        assert line2 == "Elwynn Forest. 210 sold a day."
+        _line1, line2 = gather_pick_lines(pick, BASE_URL, None)
+        assert line2 == "210 sold/day · Elwynn Forest"
 
     def test_no_change_suffix_without_history(self) -> None:
         pick = _gather_pick(change_pct=None)
-        line1, _line2 = gather_pick_lines(pick)
+        line1, _line2 = gather_pick_lines(pick, BASE_URL, None)
         assert line1.endswith("48s each")
 
     def test_large_sold_per_day_gets_a_thousands_separator(self) -> None:
         pick = _gather_pick(sold_per_day=47234.0)
-        _line1, line2 = gather_pick_lines(pick)
-        assert line2.endswith("47,234 sold a day.")
+        _line1, line2 = gather_pick_lines(pick, BASE_URL, None)
+        assert line2.startswith("47,234 sold/day")
 
 
 class TestCraftPickLines:
     def test_lines_match_the_contract_format(self) -> None:
         pick = _craft_pick()
-        line1, line2 = craft_pick_lines(pick)
+        line1, line2 = craft_pick_lines(pick, BASE_URL, 111)
 
-        assert line1 == f"**[Major Healing Potion]({BASE_URL}/items/detail/?id=2)** +4g 10s profit a craft"
-        assert line2 == "Materials 2g 30s. Sells for 6g 80s. 35 sold a day."
+        assert f"**[Major Healing Potion]({BASE_URL}/items/detail/?id=2)**" in line1
+        assert f"[Chart]({BASE_URL}/terminal/?house=111&item=2)" in line1
+        assert line1.endswith("+4g 10s net/craft")
+        assert line2 == "Mats 2g 30s · 6g 80s each · 35 sold/day"
 
     def test_negative_profit_shows_minus(self) -> None:
         pick = _craft_pick(profit=-500)
-        line1, _line2 = craft_pick_lines(pick)
-        assert "-5s profit a craft" in line1
+        line1, _line2 = craft_pick_lines(pick, BASE_URL, None)
+        assert "-5s net/craft" in line1
 
     def test_large_sold_per_day_gets_a_thousands_separator(self) -> None:
         pick = _craft_pick(sold_per_day=12040.0)
-        _line1, line2 = craft_pick_lines(pick)
-        assert line2.endswith("12,040 sold a day.")
+        _line1, line2 = craft_pick_lines(pick, BASE_URL, None)
+        assert line2.endswith("12,040 sold/day")
 
     def test_no_cooldown_clause_without_a_cooldown(self) -> None:
         pick = _craft_pick(cooldown_hours=None)
-        _line1, line2 = craft_pick_lines(pick)
+        _line1, line2 = craft_pick_lines(pick, BASE_URL, None)
         assert not line2.endswith(".Once")
         assert "Once" not in line2
 
     def test_daily_cooldown_reads_once_a_day(self) -> None:
         pick = _craft_pick(cooldown_hours=24)
-        _line1, line2 = craft_pick_lines(pick)
-        assert line2.endswith("35 sold a day. Once a day.")
+        _line1, line2 = craft_pick_lines(pick, BASE_URL, None)
+        assert line2.endswith("35 sold/day · Once a day.")
 
     def test_two_day_cooldown(self) -> None:
         pick = _craft_pick(cooldown_hours=48)
-        _line1, line2 = craft_pick_lines(pick)
+        _line1, line2 = craft_pick_lines(pick, BASE_URL, None)
         assert line2.endswith("Once every 2 days.")
 
     def test_four_day_cooldown(self) -> None:
         pick = _craft_pick(cooldown_hours=96)
-        _line1, line2 = craft_pick_lines(pick)
+        _line1, line2 = craft_pick_lines(pick, BASE_URL, None)
         assert line2.endswith("Once every 4 days.")
 
     def test_other_cooldown_reads_once_every_n_hours(self) -> None:
         pick = _craft_pick(cooldown_hours=6)
-        _line1, line2 = craft_pick_lines(pick)
+        _line1, line2 = craft_pick_lines(pick, BASE_URL, None)
         assert line2.endswith("Once every 6 hours.")
 
 
@@ -292,13 +298,14 @@ class TestBuildReportEmbeds:
         report = _report()
         now = datetime(2026, 11, 20, 20, 0, tzinfo=UTC)  # 6 hours after data_at
 
-        gather_embed, craft_embed = build_report_embeds(report, BASE_URL, now=now)
+        pulse, gather_embed, craft_embed = build_report_embeds(report, BASE_URL, now=now)
 
-        assert gather_embed.title == "Market report for Friday, November 20"
-        assert gather_embed.url == f"{BASE_URL}/market/"
-        assert gather_embed.description == (
-            "What sells on our auction house today. Prices are what items sold for in the last two weeks."
-        )
+        assert pulse.title == "Market report for Friday, November 20"
+        assert pulse.url == f"{BASE_URL}/market/"
+        assert "Market pulse" in pulse.description
+        assert "No qualifying price moves" in pulse.description
+        assert "Median 24h" not in pulse.description
+        assert gather_embed.title == "Gathering"
         assert gather_embed.colour == discord.Colour(0xD8AB5C)
         assert [field.name for field in gather_embed.fields] == ["Herbalism"]
 
@@ -307,12 +314,53 @@ class TestBuildReportEmbeds:
         assert craft_embed.footer.text == "Stormwind. Data from 6 hours ago."
         assert craft_embed.timestamp == report.data_at
 
+    def test_pulse_uses_distinct_report_items_and_only_consecutive_complete_days(self) -> None:
+        end = _report().period_end
+        trend = [MarketPoint(day=end - timedelta(days=1), price=500), MarketPoint(day=end, price=600)]
+        gap = [MarketPoint(day=end - timedelta(days=2), price=100), trend[-1]]
+        herb = _gather_pick(price=10000, sold_per_day=20, trend=trend)
+        other = _craft_pick(price=20000, sold_per_day=10, trend=gap)
+        report = _report(
+            house_name="Alliance Auction House 111",
+            gathering=[MarketGatherSection(profession="Herbalism", picks=[herb, herb])],
+            crafting=[MarketCraftSection(profession="Alchemy", picks=[other])],
+            risers=[MarketMover(item=herb.item, price=10000, change_pct=17.2, profession="Herbalism")],
+            fallers=[MarketMover(item=other.item, price=20000, change_pct=-11, profession="Alchemy")],
+        )
+        pulse, gather, craft = build_report_embeds(report, BASE_URL)
+        text = pulse.description
+        assert "2 report items: **40g/day**" in text
+        assert "Median 24h move: **+20.0%**" in text
+        assert "prior 7-day median" in text
+        assert "+17.2%" in text
+        assert "-11.0%" in text
+        assert f"[Top flips]({BASE_URL}/terminal/?house=111&view=flips)" in text
+        assert f"{BASE_URL}/terminal/?house=111&view=pulse" in text
+        for item_id, embed in [(1, gather), (2, craft)]:
+            chart = f"{BASE_URL}/terminal/?house=111&item={item_id}"
+            assert chart in text
+            assert chart in embed.fields[0].value
+        assert "ROI" not in text
+        assert "/api/" not in text
+
+    def test_empty_report_keeps_the_timestamp_without_empty_sections(self) -> None:
+        report = _report(gathering=[], crafting=[])
+        (pulse,) = build_report_embeds(report, BASE_URL)
+        assert pulse.timestamp == report.data_at
+        assert "Est. sales" not in pulse.description
+        assert "No qualifying price moves" in pulse.description
+
+    def test_item_name_cannot_close_the_markdown_link(self) -> None:
+        pick = _gather_pick(item=_item(name="Herb](bogus)"))
+        line, _ = gather_pick_lines(pick, BASE_URL, 110)
+        assert r"Herb\](bogus)" in line
+
     def test_title_is_the_posting_day_even_when_the_data_is_from_last_night(self) -> None:
         report = _report()
         now = report.data_at + timedelta(hours=20)  # the next morning, Central
-        gather_embed, _craft_embed = build_report_embeds(report, BASE_URL, now=now)
-        assert gather_embed.title == f"Market report for {now.astimezone(GUILD_TZ):%A, %B %-d}"
-        assert gather_embed.title != f"Market report for {report.data_at.astimezone(GUILD_TZ):%A, %B %-d}"
+        pulse, _, _ = build_report_embeds(report, BASE_URL, now=now)
+        assert pulse.title == f"Market report for {now.astimezone(GUILD_TZ):%A, %B %-d}"
+        assert pulse.title != f"Market report for {report.data_at.astimezone(GUILD_TZ):%A, %B %-d}"
 
     def test_sections_appear_in_contract_order_and_skip_empty(self) -> None:
         report = _report(
@@ -323,7 +371,7 @@ class TestBuildReportEmbeds:
             ]
         )
 
-        gather_embed, _craft_embed = build_report_embeds(report, BASE_URL)
+        _, gather_embed, _ = build_report_embeds(report, BASE_URL)
 
         names = [field.name for field in gather_embed.fields]
         assert names == [p for p in GATHER_PROFESSIONS if p in ("Herbalism", "Fishing")]
@@ -336,7 +384,7 @@ class TestBuildReportEmbeds:
         ]
         report = _report(gathering=[MarketGatherSection(profession="Herbalism", picks=picks)])
 
-        gather_embed, _craft_embed = build_report_embeds(report, BASE_URL)
+        _, gather_embed, _ = build_report_embeds(report, BASE_URL)
 
         for field in gather_embed.fields:
             assert len(field.value) <= 1024
@@ -361,20 +409,27 @@ class TestBuildReportEmbeds:
                     _craft_pick(item=_item(item_id=200 + i * 2 + 1, name=f"{long_name}{i}b")),
                 ],
             )
-            for i in range(10)
+            for i in range(30)
         ]
-        report = _report(gathering=gathering, crafting=crafting)
+        report = _report(gathering=gathering, crafting=crafting, house_name="Alliance Auction House 110")
 
-        gather_embed, craft_embed = build_report_embeds(report, BASE_URL)
+        embeds = build_report_embeds(report, BASE_URL)
 
-        assert len(gather_embed) + len(craft_embed) <= 6000
+        assert sum(map(len, embeds)) <= 6000
+        assert any(embed.fields for embed in embeds)
+        for embed in embeds:
+            assert len(embed.fields) <= 25
+            for field in embed.fields:
+                assert len(field.value) <= 1024
+                assert field.value.count("[Chart](") == field.value.count("/items/detail/")
 
 
 class TestBuildReportView:
     def test_has_full_report_and_this_week_link_buttons(self) -> None:
-        view = build_report_view(BASE_URL)
+        view = build_report_view(BASE_URL, 111)
         buttons = [item for item in view.children if isinstance(item, discord.ui.Button)]
         assert [(button.label, button.url) for button in buttons] == [
+            ("Open terminal (beta)", f"{BASE_URL}/terminal/?house=111"),
             ("Full report", f"{BASE_URL}/market/"),
             ("This week", f"{BASE_URL}/market/?view=week"),
         ]
@@ -415,16 +470,31 @@ async def _check_at_1000_central(cog: MarketReportCog, guild: MagicMock) -> None
 
 
 class TestCheckGuild:
+    async def test_preview_keeps_the_house_and_is_ephemeral(self) -> None:
+        api = AsyncMock()
+        api.get_market_report.return_value = _report(house_name="Alliance Auction House 119")
+        cog = _make_cog(api=api)
+        interaction = SimpleNamespace(guild=_fake_guild(), client=cog.bot, response=AsyncMock(), followup=AsyncMock())
+        await MarketReportCog.marketreport_preview.callback(cog, interaction)
+        sent = interaction.followup.send.await_args.kwargs
+        assert sent["ephemeral"] is True
+        assert "house=119&view=flips" in sent["embeds"][0].description
+        assert sent["view"].children[0].url.endswith("/terminal/?house=119")
+        cog.bot.configs.update.assert_not_awaited()
+
     async def test_posts_the_report_and_marks_the_day(self) -> None:
         channel = _fake_channel()
         guild = _fake_guild(channel=channel)
         api = AsyncMock()
-        api.get_market_report.return_value = _report()
+        api.get_market_report.return_value = _report(house_name="Alliance Auction House 111")
         cog = _make_cog(api=api, last_day=None)
 
         await _check_at_1000_central(cog, guild)
 
         channel.send.assert_awaited_once()
+        sent = channel.send.await_args.kwargs
+        assert sent["view"].children[0].url.endswith("/terminal/?house=111")
+        assert "house=111&item=1" in sent["embeds"][1].fields[0].value
         update_arg = cog.bot.configs.update.await_args.args[1]
         assert update_arg.market_report_last_day == "2026-11-20"
 

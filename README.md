@@ -70,11 +70,12 @@ lives there.
   Going, Maybe and Can't buttons, **More info** and **Thread** links, and who's going, maybe or can't. The cards keep
   up as people sign up. A week with no events gets no cards. A recruitment drive's card has no sign-up buttons or
   lists; it shows how many recruits are invited, joined and qualified instead.
-- **The market report.** Every day at 10:00 Central the bot posts what sells on the guild's auction house: for
-  each gathering profession (Herbalism, Mining, Skinning, Fishing, Cloth), the best material to farm for a low,
-  mid or high level character, what it sells for, how fast it sells, and where to get it; and for each crafting
-  profession, the top crafts worth making, with profit a craft after buying the materials. Links to the full
-  report and the week's numbers on the site. No report yet, or one too old to trust, skips that day.
+- **The market report.** At 10:00 Central the bot posts the biggest movers, the best materials to gather by
+  level and zone, and each profession's most profitable crafts after fees. The daily sales estimate covers
+  distinct report items. The median daily change uses only items priced on both of the last two complete UTC days.
+  Item names open the regular item pages. **Chart**, **Top flips** and the 24-hour house index open the terminal,
+  which checks Discord sign-in and the beta role. The bot never posts private resale picks in the channel.
+  The full daily and weekly reports stay available to members. Missing or stale data delays the post.
 - **WoW: Forever news.** Every five minutes the bot checks Blizzard's own forum posts about WoW: Forever and
   Wowhead's WoW: Forever news, and posts each new one in the feed channel with a link to the full post.
 - **Class halls.** Each class has a post in `#class-halls`, named like `Warrior Hall`. Picking a class role adds you
@@ -178,7 +179,8 @@ lives there.
 - **Auction prices.** `/price <item>` shows an item's lowest current auction price, where it's cheapest, how many
   are listed, and its 14-day price range. `/watch <item> <price>` (e.g. `1g20s`, `35s`, `80c`) DMs you when that
   item's price drops to or below your target; `/unwatch <item>` removes a watch and `/watches` lists yours. Watches
-  need your Discord account linked on the site.
+  need your Discord account linked on the site. Price results, watch confirmations and alert DMs include a
+  beta terminal button alongside the item page. Alerts link to the house that triggered the watch.
 - **Gear sims.** In the **Gear sims** post in `#class-halls` (the bot makes it, with the format as its first
   message), write a message naming a character and up to six items to try (a Wowhead link, item id, or name;
   optionally `slot:` in front and ` +Enchant Name` after); `targets:`, `mobs:`, `duration:`, `spec:`, `talents:` and

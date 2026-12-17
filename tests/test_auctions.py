@@ -24,8 +24,8 @@ from sidequest_bot.plugins.auctions import (
     UNAVAILABLE_MESSAGE,
     AuctionsCog,
     _autocomplete_item,
+    auction_item_view,
     build_alert_embed,
-    build_alert_view,
     build_price_embed,
     format_price,
     item_choice,
@@ -216,12 +216,13 @@ class TestBuildAlertEmbed:
         assert embed.title == "Item 19019 is on sale"
 
 
-class TestBuildAlertView:
-    def test_view_on_the_site_button(self) -> None:
-        view = build_alert_view(_alert())
-        (button,) = view.children
+class TestAuctionItemView:
+    def test_item_without_house_keeps_the_public_page_and_links_to_its_chart(self) -> None:
+        button, chart = auction_item_view(19019).children
         assert button.label == "View on the site"
         assert button.url == "https://sidequest-guild.com/items/detail/?id=19019"
+        assert chart.label == "Open terminal (beta)"
+        assert chart.url.endswith("/terminal/?item=19019")
 
 
 class TestBuildPriceEmbed:
@@ -357,14 +358,15 @@ class TestSendAlert:
         guild = _fake_guild(member=member)
         api = AsyncMock()
         cog = _make_cog(api=api)
-        alert = _alert()
+        alert = _alert(house_name="Alliance Auction House 119")
 
         await cog._send_alert(guild, alert)
 
         member.send.assert_awaited_once()
         send_kwargs = member.send.await_args.kwargs
-        (button,) = send_kwargs["view"].children
+        button, chart = send_kwargs["view"].children
         assert button.label == "View on the site"
+        assert chart.url.endswith("/terminal/?house=119&item=19019")
         api.ack_auction_alert.assert_awaited_once_with(guild.id, alert.id)
 
     async def test_forbidden_dm_is_still_acked(self) -> None:
@@ -461,7 +463,9 @@ class TestPriceCommand:
     async def test_success_sends_price_embed(self) -> None:
         api = AsyncMock()
         api.get_item.return_value = _item()
-        api.get_item_price.return_value = _price()
+        api.get_item_price.return_value = _price(
+            unit_price=500, houses=[_house(), _house(house_id=111, unit_price=500)]
+        )
         cog = _make_cog(api=api)
         interaction = _make_interaction(api=api)
 
@@ -470,6 +474,15 @@ class TestPriceCommand:
         kwargs = interaction.followup.send.await_args.kwargs
         assert kwargs["embed"].title == "Thunderfury"
         assert kwargs["ephemeral"] is True
+        assert kwargs["view"].children[1].url.endswith("/terminal/?house=111&item=19019")
+
+    async def test_unlisted_item_links_to_history_without_a_house(self) -> None:
+        api = AsyncMock()
+        api.get_item.return_value = _item()
+        api.get_item_price.return_value = _price(unit_price=None, houses=[])
+        interaction = _make_interaction(api=api)
+        await AuctionsCog.price_command.callback(_make_cog(api=api), interaction, 19019)
+        assert interaction.followup.send.await_args.kwargs["view"].children[1].url.endswith("/terminal/?item=19019")
 
 
 class TestWatchCommand:
@@ -517,6 +530,7 @@ class TestWatchCommand:
         message = interaction.followup.send.await_args.args[0]
         assert "Thunderfury" in message
         assert "1g 20s" in message
+        assert interaction.followup.send.await_args.kwargs["view"].children[1].url.endswith("/terminal/?item=19019")
 
 
 class TestUnwatchCommand:

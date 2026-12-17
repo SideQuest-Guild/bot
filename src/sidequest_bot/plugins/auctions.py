@@ -11,8 +11,10 @@ free text like ``1g20s``, ``35s`` or ``80c``, or a plain decimal number of gold.
 
 import logging
 import re
+from functools import cache
 from http import HTTPStatus
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import urlencode
 
 import discord
 from discord import app_commands
@@ -31,6 +33,7 @@ from sidequest_bot.api_client import (
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors, link_button, link_view, make_embed, truncate
 from sidequest_bot.plugins.items import ITEM_PAGE_URL, item_quality_color
+from sidequest_common.settings import WebSettings
 
 if TYPE_CHECKING:
     from sidequest_bot.api_client import AuctionWatch, Item, ItemSummary
@@ -107,9 +110,33 @@ def build_alert_embed(alert: AuctionAlertSchema) -> discord.Embed:
     return embed
 
 
-def build_alert_view(alert: AuctionAlertSchema) -> discord.ui.View:
-    """A view holding the DM's "View on the site" link button."""
-    return link_view(link_button("View on the site", ITEM_PAGE_URL.format(item_id=alert.item_id)))
+@cache
+def auction_base_url() -> str:
+    """The guild website used for auction links."""
+    return WebSettings().BASE_URL.rstrip("/")
+
+
+def report_house_id(name: str) -> int | None:
+    """Both the market feed and queued alerts append the Battle.net ID to the house name."""
+    _, separator, suffix = name.rpartition(" ")
+    return int(suffix) if separator and suffix.isdecimal() else None
+
+
+def terminal_url(
+    base_url: str, house_id: int | None, *, item_id: int | None = None, view: Literal["pulse", "flips"] | None = None
+) -> str:
+    """Link to a terminal screen, leaving authorization to the signed-in guild website."""
+    params = {"house": house_id, "item": item_id, "view": view}
+    query = urlencode({key: value for key, value in params.items() if value is not None})
+    return f"{base_url}/terminal/" + (f"?{query}" if query else "")
+
+
+def auction_item_view(item_id: int, house_id: int | None = None) -> discord.ui.View:
+    """Keep the item page available to everyone alongside the role-restricted chart."""
+    return link_view(
+        link_button("View on the site", ITEM_PAGE_URL.format(item_id=item_id)),
+        link_button("Open terminal (beta)", terminal_url(auction_base_url(), house_id, item_id=item_id)),
+    )
 
 
 def build_price_embed(item: Item, price: ItemAuctionPrice) -> discord.Embed:
@@ -230,7 +257,10 @@ class AuctionsCog(commands.Cog):
             logger.info("Could not find Discord user %s for auction alert %s", alert.discord_user_id, alert.id)
         else:
             try:
-                await user.send(embed=build_alert_embed(alert), view=build_alert_view(alert))
+                await user.send(
+                    embed=build_alert_embed(alert),
+                    view=auction_item_view(alert.item_id, report_house_id(alert.house_name)),
+                )
             except discord.Forbidden:
                 logger.info("Could not DM auction alert to %s: DMs are closed", alert.discord_user_id)
             except discord.HTTPException:
@@ -274,7 +304,12 @@ class AuctionsCog(commands.Cog):
             logger.warning("Price lookup failed for item %s", item, exc_info=True)
             await interaction.followup.send("Couldn't look up prices right now; try again shortly.", ephemeral=True)
             return
-        await interaction.followup.send(embed=build_price_embed(item_data, price), ephemeral=True)
+        lowest = min(price.houses, key=lambda house: house.unit_price, default=None)
+        await interaction.followup.send(
+            embed=build_price_embed(item_data, price),
+            view=auction_item_view(item, lowest.house_id if lowest else None),
+            ephemeral=True,
+        )
 
     @app_commands.command(name="watch", description="Get a DM when an item's auction price drops to your target.")
     @app_commands.describe(item="Item name", price="Alert at or below this price, e.g. 1g20s, 35s, 80c")
@@ -313,7 +348,8 @@ class AuctionsCog(commands.Cog):
             return
         name = watch.item_name or f"Item {watch.item_id}"
         await interaction.followup.send(
-            f"Watching **{name}** — you'll be DMed when it drops to {format_price(watch.max_unit_price)} or below.",
+            f"Watching **{name}** - you'll be DMed when it drops to {format_price(watch.max_unit_price)} or below.",
+            view=auction_item_view(watch.item_id),
             ephemeral=True,
         )
 

@@ -716,6 +716,9 @@ class SimResultItem(BaseModel):
     name: str
 
 
+_SIM_ITEMS = TypeAdapter(list[SimResultItem])
+
+
 class SimChange(BaseModel):
     """One slot's before/after item in a comparison.
 
@@ -1698,6 +1701,11 @@ class SideQuestAPI:
         await self._request("DELETE", f"{self._guild(guild_id)}/members/{user_id}/auction-watches/{item_id}")
 
     # --- Sim jobs
+
+    async def search_sim_items(self, guild_id: int, query: str) -> list[SimResultItem]:
+        """Search the simulator's own item catalog, which can differ from Battle.net's."""
+        data = await self._request("GET", f"{self._guild(guild_id)}/sims/items", params={"q": query})
+        return _parse(_SIM_ITEMS.validate_python, data)
 
     async def create_sim_job(self, guild_id: int, request: SimRequest) -> SimJob:
         """Queue a gear-swap sim (``POST .../sims``); 202 while it's queued.

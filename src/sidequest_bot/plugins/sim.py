@@ -1,4 +1,4 @@
-"""Gear-swap sims: messages in the "Gear sims" post of the ``#class-halls`` forum queue a sim through the API.
+"""Gear swaps: the private ``/sim`` form and public "Gear sims" post share one parser and job queue.
 
 The bot keeps one post named :data:`POST_NAME` in the class-halls forum (:data:`CLASS_HALLS_FORUM`), creating it
 with :data:`USAGE` as its first message when it's missing and reopening it when Discord archives it. Every member
@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import discord
+from discord import app_commands
 from discord.ext import commands, tasks
 
 from sidequest_bot.api_client import (
@@ -45,8 +46,10 @@ from sidequest_bot.api_client import (
     SimRow,
 )
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
+from sidequest_bot.lib.embeds import truncate
 from sidequest_bot.lib.forums import CLASS_HALLS_FORUM, find_post
 from sidequest_bot.lib.sim_chart import Bar, Effect, MetricGroup, Panel, render_chart
+from sidequest_bot.plugins.characters import MAX_AUTOCOMPLETE_RESULTS, SEARCH_MIN_LENGTH, _autocomplete_character
 from sidequest_bot.plugins.items import WOWHEAD_URL
 
 if TYPE_CHECKING:
@@ -78,7 +81,8 @@ USAGE = (
     "- `talents: <wowhead talent string>`: your talents; without it the sim uses a default build for your spec.\n"
     "- `targets: 1, 4` · `mobs: humanoid, undead` · `duration: 120` · `spec: feralbear` (druids: feralcat or "
     "feralbear)\n"
-    "The sim models level 60 (55+ is close enough). Healers, enhancement shamans and warlocks can't be simmed yet.\n"
+    "Use `/sim` for item search and a private result. All characters are simulated at level 60. "
+    "Healers, enhancement shamans and warlocks can't be simmed yet.\n"
     "Post a new message here to sim again."
 )
 
@@ -87,6 +91,7 @@ _OPTION_RE = re.compile(rf"^(?P<key>{'|'.join(_OPTION_KEYS)})\s*:\s*(?P<value>.*
 _SLOT_PATTERN = "|".join(re.escape(slot) for slot in SIM_SLOTS)
 _SLOT_RE = re.compile(rf"^(?P<slot>{_SLOT_PATTERN})\s*:\s*(?P<rest>.*)$", re.IGNORECASE)
 _ENCHANT_RE = re.compile(r"^(?P<item>.+?)\s\+(?P<enchant>\S.*)$")
+_SELECTED_ITEM_RE = re.compile(r".+ \[(\d+)\]$")
 
 
 @dataclass(frozen=True)
@@ -155,6 +160,8 @@ def parse_item_line(line: str) -> SimItem | str:
     item = rest.strip()
     if not item:
         return f"Couldn't find an item on this line: `{line}`"
+    if selected := _SELECTED_ITEM_RE.fullmatch(item):
+        item = selected.group(1)
     return SimItem(item=item, slot=slot, enchant=enchant)
 
 
@@ -524,6 +531,63 @@ def chart_panels(result: SimResult) -> list[Panel]:
     return panels
 
 
+async def _autocomplete_sim_item(
+    interaction: discord.Interaction[SideQuestBot], current: str
+) -> list[app_commands.Choice[str]]:
+    """Keep the item name readable in the modal and the exact id for same-name variants."""
+    query = current.strip()
+    if interaction.guild_id is None or len(query) < SEARCH_MIN_LENGTH:
+        return []
+    try:
+        async with asyncio.timeout(2):
+            matches = await interaction.client.api.search_sim_items(interaction.guild_id, query)
+    except APIError, TimeoutError:
+        return []
+    choices = []
+    for item in matches[:MAX_AUTOCOMPLETE_RESULTS]:
+        suffix = f" [{item.id}]"
+        label = truncate(item.name, 100 - len(suffix)) + suffix
+        choices.append(app_commands.Choice(name=label, value=label))
+    return choices
+
+
+class SimModal(discord.ui.Modal, title="Compare gear"):
+    """Edit a slash-command selection or enter multiple swaps using the forum's item syntax."""
+
+    def __init__(self, cog: SimCog, character: str, item: str, wearing: str) -> None:
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.character = discord.ui.TextInput(default=character, placeholder="Legs Behindhead", max_length=100)
+        self.swaps = discord.ui.TextInput(
+            default=item, style=discord.TextStyle.paragraph, placeholder="Draconian Deflector", max_length=1500
+        )
+        self.wearing = discord.ui.TextInput(
+            default=wearing, style=discord.TextStyle.paragraph, required=False, placeholder="Bulwark of Lost Seasons"
+        )
+        self.options = discord.ui.TextInput(
+            style=discord.TextStyle.paragraph, required=False, placeholder="targets: 1, 4\nduration: 90\nmobs: humanoid"
+        )
+        self.add_item(discord.ui.Label(text="Character name and surname", component=self.character))
+        self.add_item(discord.ui.Label(text="Items to try (one per line, up to 6)", component=self.swaps))
+        self.add_item(discord.ui.Label(text="Wearing now (blank uses Battle.net)", component=self.wearing))
+        self.add_item(discord.ui.Label(text="Fight settings, spec or talents", component=self.options))
+
+    async def on_submit(self, interaction: discord.Interaction[SideQuestBot]) -> None:
+        """Return results only to the member who submitted this form."""
+        if not self.character.value.strip() or not self.swaps.value.strip():
+            await interaction.response.send_message("Enter a character and at least one item to try.", ephemeral=True)
+            return
+        lines = [self.character.value.strip(), self.swaps.value]
+        lines.extend(f"wearing: {line}" for line in self.wearing.value.splitlines() if line.strip())
+        lines.append(self.options.value)
+        parsed = parse_sim_post("\n".join(lines), default_character=None)
+        if isinstance(parsed, str):
+            await interaction.response.send_message(parsed, ephemeral=True)
+            return
+        await interaction.response.send_message("Simming…", ephemeral=True)
+        self.cog.start_poll(interaction, await interaction.original_response(), parsed)
+
+
 class SimCog(commands.Cog):
     """Keeps the "Gear sims" post in the class halls, queues each message there as a sim, and replies with results."""
 
@@ -568,6 +632,26 @@ class SimCog(commands.Cog):
     async def _before_sweep(self) -> None:
         await self.bot.wait_until_ready()
 
+    @app_commands.command(name="sim", description="Search gear and compare it privately with your current items.")
+    @app_commands.guild_only()
+    @app_commands.describe(
+        item="Item to try. Type at least two characters to search.",
+        wearing="Item currently equipped, if Battle.net is out of date.",
+        character="Character to simulate. You can also enter it in the form.",
+    )
+    @app_commands.autocomplete(
+        item=_autocomplete_sim_item, wearing=_autocomplete_sim_item, character=_autocomplete_character
+    )
+    async def sim_command(
+        self,
+        interaction: discord.Interaction[SideQuestBot],
+        item: app_commands.Range[str, 1, 100] = "",
+        wearing: app_commands.Range[str, 1, 100] = "",
+        character: app_commands.Range[str, 1, 100] = "",
+    ) -> None:
+        """Open the comparison form with the selected items filled in."""
+        await interaction.response.send_modal(SimModal(self, character, item, wearing))
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         """Sim a member's message in the "Gear sims" post (the post's own first message is the usage text)."""
@@ -578,12 +662,21 @@ class SimCog(commands.Cog):
             await message.reply(parsed, mention_author=False)
             return
         reply = await message.reply("Simming…", mention_author=False)
-        request = build_request(parsed, requested_by=message.author.id)
-        task = asyncio.create_task(self._poll(message, reply, request))
+        self.start_poll(message, reply, parsed)
+
+    def start_poll(
+        self, source: discord.Message | discord.Interaction[SideQuestBot], reply: discord.Message, parsed: ParsedSim
+    ) -> None:
+        """Charge the job to the requesting member whether it came from the forum or the modal."""
+        user = source.user if isinstance(source, discord.Interaction) else source.author
+        request = build_request(parsed, requested_by=user.id)
+        task = asyncio.create_task(self._poll(source, reply, request))
         self._polls.add(task)
         task.add_done_callback(self._polls.discard)
 
-    async def _poll(self, message: discord.Message, reply: discord.Message, request: SimRequest) -> None:
+    async def _poll(
+        self, message: discord.Message | discord.Interaction[SideQuestBot], reply: discord.Message, request: SimRequest
+    ) -> None:
         guild_id = message.guild.id if message.guild else 0
         try:
             job = await self.bot.api.create_sim_job(guild_id, request)
@@ -613,7 +706,9 @@ class SimCog(commands.Cog):
                 await reply.edit(content=f"Simming…{position}")
 
     @staticmethod
-    async def _post_results(message: discord.Message, reply: discord.Message, result: SimResult) -> None:
+    async def _post_results(
+        message: discord.Message | discord.Interaction[SideQuestBot], reply: discord.Message, result: SimResult
+    ) -> None:
         chunks = format_sim_results(result)
         files: list[discord.File] = []
         if result.comparisons:
@@ -621,7 +716,10 @@ class SimCog(commands.Cog):
             files.append(discord.File(io.BytesIO(png), filename=CHART_FILENAME))
         await reply.edit(content=chunks[0], attachments=files)
         for chunk in chunks[1:]:
-            await message.reply(chunk, mention_author=False)
+            if isinstance(message, discord.Interaction):
+                await message.followup.send(chunk, ephemeral=True)
+            else:
+                await message.reply(chunk, mention_author=False)
 
 
 async def setup(bot: SideQuestBot) -> None:

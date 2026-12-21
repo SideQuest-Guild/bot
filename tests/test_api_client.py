@@ -70,6 +70,15 @@ def _case() -> ModCaseCreate:
 
 
 @respx.mock
+async def test_search_sim_items_uses_guild_sim_catalog(api: SideQuestAPI) -> None:
+    respx.get(f"{BASE}/api/guilds/1/sims/items", params={"q": "lost sea"}).respond(
+        json=[{"id": 278216, "name": "Bulwark of Lost Seasons"}]
+    )
+    (item,) = await api.search_sim_items(1, "lost sea")
+    assert (item.id, item.name) == (278216, "Bulwark of Lost Seasons")
+
+
+@respx.mock
 async def test_get_retries_server_errors_then_succeeds(api: SideQuestAPI) -> None:
     route = respx.get(CONFIG_URL).mock(
         side_effect=[httpx.Response(503, json={"detail": "busy"}), httpx.Response(500), httpx.Response(404)]

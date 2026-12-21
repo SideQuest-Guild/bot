@@ -7,7 +7,17 @@ from uuid import uuid4
 
 import discord
 
-from sidequest_bot.api_client import APIError, SimChange, SimComparison, SimItem, SimJob, SimMetrics, SimResult, SimRow
+from sidequest_bot.api_client import (
+    APIError,
+    SimChange,
+    SimComparison,
+    SimItem,
+    SimJob,
+    SimMetrics,
+    SimResult,
+    SimResultItem,
+    SimRow,
+)
 from sidequest_bot.lib.forums import CLASS_HALLS_FORUM
 from sidequest_bot.lib.sim_chart import render_chart
 from sidequest_bot.plugins.sim import (
@@ -16,6 +26,8 @@ from sidequest_bot.plugins.sim import (
     USAGE,
     ParsedSim,
     SimCog,
+    SimModal,
+    _autocomplete_sim_item,
     build_footer,
     build_request,
     chart_panels,
@@ -398,6 +410,66 @@ def _cog(api: object, guilds: list | None = None) -> SimCog:
     cog.bot = SimpleNamespace(api=api, guilds=guilds or [])
     cog._polls = set()
     return cog
+
+
+async def test_sim_autocomplete_keeps_distinct_ids_and_limits_choices() -> None:
+    interaction = MagicMock(spec=discord.Interaction)
+    interaction.guild_id = 42
+    interaction.client.api = AsyncMock()
+    interaction.client.api.search_sim_items.return_value = [
+        SimResultItem(id=i, name="Bulwark of Lost Seasons") for i in range(30)
+    ]
+    assert await _autocomplete_sim_item(interaction, "b") == []
+    choices = await _autocomplete_sim_item(interaction, "bul")
+    interaction.client.api.search_sim_items.assert_awaited_once_with(42, "bul")
+    assert len(choices) == 25
+    assert len({option.value for option in choices}) == 25
+    interaction.client.api.search_sim_items.side_effect = APIError(503, "offline")
+    assert await _autocomplete_sim_item(interaction, "bul") == []
+
+
+async def test_sim_modal_prefills_items_and_returns_private_results_for_requester() -> None:
+    api = AsyncMock()
+    api.create_sim_job.return_value = SimJob(id=uuid4(), status="done", result=_result(), created_at=datetime.now(UTC))
+    cog = _cog(api)
+    interaction = MagicMock(spec=discord.Interaction)
+    interaction.guild = SimpleNamespace(id=42)
+    interaction.user = SimpleNamespace(id=123)
+    interaction.response = AsyncMock()
+    interaction.original_response.return_value = AsyncMock()
+    await SimCog.sim_command.callback(
+        cog,
+        interaction,
+        item="Draconian Deflector [12602]",
+        wearing="Bulwark of Lost Seasons [278216]",
+        character="legs-behindhead",
+    )
+    modal = interaction.response.send_modal.await_args.args[0]
+    assert isinstance(modal, SimModal)
+    assert modal.swaps.default == "Draconian Deflector [12602]"
+    assert modal.wearing.default == "Bulwark of Lost Seasons [278216]"
+    await modal.on_submit(interaction)
+    for task in list(cog._polls):
+        await task
+    guild_id, request = api.create_sim_job.await_args.args
+    assert (guild_id, request.requested_by, request.character) == (42, "123", "legs-behindhead")
+    assert request.swaps == [SimItem(item="12602")]
+    assert request.wearing == [SimItem(item="278216")]
+    assert interaction.response.send_message.await_args.kwargs["ephemeral"] is True
+    result = interaction.original_response.return_value.edit.await_args.kwargs
+    assert result["attachments"][0].filename == CHART_FILENAME
+
+
+async def test_modal_rejects_invalid_options_without_queueing() -> None:
+    api = AsyncMock()
+    modal = SimModal(_cog(api), "Nox Zul", "New Sword", "")
+    interaction = MagicMock(spec=discord.Interaction)
+    interaction.response = AsyncMock()
+    modal.options._refresh_state(interaction, {"value": "duration: nope"})
+    await modal.on_submit(interaction)
+    assert "duration" in interaction.response.send_message.await_args.args[0]
+    assert interaction.response.send_message.await_args.kwargs["ephemeral"] is True
+    api.create_sim_job.assert_not_called()
 
 
 async def test_messages_outside_the_sim_post_are_ignored() -> None:

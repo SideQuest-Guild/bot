@@ -181,15 +181,18 @@ lives there.
   item's price drops to or below your target; `/unwatch <item>` removes a watch and `/watches` lists yours. Watches
   need your Discord account linked on the site. Price results, watch confirmations and alert DMs include a
   beta terminal button alongside the item page. Alerts link to the house that triggered the watch.
-- **Gear sims.** In the **Gear sims** post in `#class-halls` (the bot makes it, with the format as its first
-  message), write a message naming a character and up to six items to try (a Wowhead link, item id, or name;
+- **Gear sims.** Use `/sim` for a private comparison. Type two or more letters in the command's `item` or `wearing`
+  options to search the simulator's catalog. Select a character and submit the command to open the editable form.
+  Leave `wearing` blank to use Battle.net. For a public result, post in **Gear sims** in `#class-halls`.
+  The bot creates the thread with instructions. Name a character and up to six items to try (a Wowhead link, id or name;
   optionally `slot:` in front and ` +Enchant Name` after); `targets:`, `mobs:`, `duration:`, `spec:`, `talents:` and
   `wearing:` (gear Battle.net doesn't show yet) lines are optional. The bot replies "Simming…", queues it through the
   site, and edits that reply once it's done: the gear changes (linked to Wowhead), a plain-English pick ("Pick X",
   "Keep Y", "Pick X if…", or "Pick X for bosses, keep Y for packs"), one line per fight with threat and damage taken
   (tanks) or damage (everyone else), and a bar chart where better points right. Changes too small to tell apart from
   the sim's random variation show as "about the same". When a ring or trinket is tried in both slots, the reply names
-  the best one. Level 55+ only; healers, enhancement shamans and warlocks can't be simmed yet.
+  the best one. Characters below 60 are simulated at level 60. Healers, enhancement shamans and warlocks can't be
+  simmed yet.
 - **After-pull review.** When Companion uploads a wipe or kill, the bot posts “New pull found. Analyzing…”
   in the pull channel. **Open review** takes you straight to the replay. The same post updates with deaths,
   damage taken, duration and, when available, a takeaway and a short checklist for the next pull.

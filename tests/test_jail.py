@@ -84,7 +84,7 @@ async def test_private_room_restart_and_return(scene):
     start = discord.utils.utcnow()
     await scene.cog.jail(scene.i, scene.target.id)
     stay = scene.cog.stays[scene.target.id]
-    assert start + timedelta(minutes=5) <= stay.until <= discord.utils.utcnow() + timedelta(minutes=5)
+    assert start + timedelta(seconds=60) <= stay.until <= discord.utils.utcnow() + timedelta(seconds=60)
     room = stay.room
     assert room.overwrites_for(scene.guild.default_role).view_channel is False
     assert room.overwrites_for(scene.target).connect is True
@@ -108,6 +108,24 @@ async def test_private_room_restart_and_return(scene):
     room.delete.assert_awaited_once()
     unrelated.delete.assert_not_awaited()
     assert not restarted.stays
+
+
+async def test_existing_five_minute_room_releases_after_first_minute(scene):
+    room = make_channel(discord.VoiceChannel, 8, "Jail · 5 minutes")
+    room.guild = scene.guild
+    scene.guild.channels.append(room)
+    scene.guild.voice_channels.append(room)
+    scene.target.voice.channel = room
+    start = discord.utils.utcnow() - timedelta(seconds=65)
+    release = discord.utils.format_dt(start + timedelta(minutes=5), "R")
+    notice = await room.send(
+        f"{scene.target.mention}, your voice break ends {release}. Return channel: {scene.origin.mention}."
+    )
+    notice.created_at = start
+    await scene.cog._recover()
+    await scene.cog._tick()
+    assert scene.target.move_to.await_args.args == (scene.origin,)
+    room.delete.assert_awaited_once()
 
 
 async def test_cleanup_when_move_fails(scene):

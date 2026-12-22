@@ -4,7 +4,7 @@
 
 ### New
 
-- Moderators can move a member to a private voice room for five minutes from the pinned Voice jail panel.
+- Moderators can move a member to a private voice room for one minute from the pinned Voice jail panel.
 
 - After-pull review: seconds after a wipe or kill, posts a stats recap with an Open review link, then edits in an
   AI headline and next-pull notes once the AI helper has looked it over; `/pulls channel` picks where it posts

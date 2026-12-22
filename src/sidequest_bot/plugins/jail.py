@@ -1,4 +1,4 @@
-"""Five-minute voice jail, managed from the pinned officer panel in #moderator-only."""
+"""Voice jail, managed from the pinned officer panel in #moderator-only."""
 
 from __future__ import annotations
 
@@ -23,8 +23,10 @@ if TYPE_CHECKING:
     from sidequest_bot.bot import SideQuestBot
 
 logger = logging.getLogger(__name__)
-DURATION = timedelta(minutes=5)
-ROOM_NAME = "Jail · 5 minutes"
+DURATION = timedelta(minutes=1)
+_DURATION_LABEL = "1 minute"
+ROOM_NAME = f"Jail · {_DURATION_LABEL}"
+_JAIL_ROOMS = {ROOM_NAME, "Jail · 5 minutes"}
 _PROTECTED_ROLES = {r.casefold() for r in OFFICER_RANK_ROLE_NAMES} | {"officer", "gm", "game master"}
 # The bot's first message in the private voice chat doubles as the restart record.
 _NOTICE = re.compile(r"<@(\d+)>, your voice break ends <t:(\d+):R>\. Return channel: <#(\d+)>\.")
@@ -51,7 +53,7 @@ def _protected(member: discord.Member, staff: set[int]) -> bool:
     )
 
 
-class JailPicker(discord.ui.Modal, title="Jail for 5 minutes"):
+class JailPicker(discord.ui.Modal, title=f"Jail for {_DURATION_LABEL}"):
     """Pick one member; Discord's Submit is the confirmation."""
 
     def __init__(self, cog: JailCog) -> None:
@@ -135,7 +137,7 @@ class JailCog(commands.Cog):
             return
         embed = make_embed(
             "Voice jail",
-            "Pick someone in voice to move them to a private room for **5 minutes**. "
+            f"Pick someone in voice to move them to a private room for **{_DURATION_LABEL}**. "
             "If they rejoin voice during that time, they'll go back to jail. "
             "At release, they'll return to their original channel if still connected and allowed in.\n\n"
             "Officers, GMs and bots are exempt. This does not mute text chat or issue a server timeout.",
@@ -165,7 +167,7 @@ class JailCog(commands.Cog):
             if blocked := self._blocked(actor, target):
                 return blocked
             origin = target.voice.channel if target.voice else None
-            if not isinstance(origin, discord.VoiceChannel) or origin.name == ROOM_NAME:
+            if not isinstance(origin, discord.VoiceChannel) or origin.name in _JAIL_ROOMS:
                 return "Choose someone connected to a regular voice channel."
             return await self._move(interaction, actor, target, origin)
 
@@ -184,7 +186,7 @@ class JailCog(commands.Cog):
         origin: discord.VoiceChannel,
     ) -> str:
         guild = actor.guild
-        reason = f"Voice jail: {actor} ({actor.id}) moved {target} ({target.id}) for 5 minutes"
+        reason = f"Voice jail: {actor} ({actor.id}) moved {target} ({target.id}) for {_DURATION_LABEL}"
         room = await guild.create_voice_channel(
             ROOM_NAME,
             category=interaction.channel.category if isinstance(interaction.channel, discord.TextChannel) else None,
@@ -296,13 +298,15 @@ class JailCog(commands.Cog):
         if guild is None or self.bot.user is None:
             return
         for room in guild.voice_channels:
-            if room.name != ROOM_NAME:
+            if room.name not in _JAIL_ROOMS:
                 continue
             try:
                 async for message in room.history(limit=1, oldest_first=True):
                     if message.author.id == self.bot.user.id and (match := _NOTICE.fullmatch(message.content)):
                         member_id, expiry, origin_id = map(int, match.groups())
-                        self.stays[member_id] = Stay(room, member_id, origin_id, datetime.fromtimestamp(expiry, UTC))
+                        # Cap a pre-deploy stay from its original start, not from the restart.
+                        until = min(datetime.fromtimestamp(expiry, UTC), message.created_at + DURATION)
+                        self.stays[member_id] = Stay(room, member_id, origin_id, until)
             except discord.HTTPException:
                 logger.warning("Could not recover jail %s", room.id, exc_info=True)
         self.recovered.set()

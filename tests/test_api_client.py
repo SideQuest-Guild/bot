@@ -13,6 +13,8 @@ from sidequest_bot.api_client import (
     APIUnavailableError,
     NotFoundError,
     SideQuestAPI,
+    WeeklyChangeIn,
+    WeeklyReward,
 )
 from sidequest_common.schemas import (
     CaseAction,
@@ -38,6 +40,9 @@ CASES_URL = f"{BASE}/api/guilds/1/cases"
 MEMBER_LINKS_URL = f"{BASE}/api/guilds/1/member-links"
 MEMBER_PROFILES_URL = f"{BASE}/api/guilds/1/member-profiles"
 AWAY_NOW_URL = f"{BASE}/api/guilds/1/away-now"
+WEEKLY_CHANGES_URL = f"{BASE}/api/guilds/1/weekly/changes"
+WEEKLY_DISPATCH_URL = f"{BASE}/api/guilds/1/weekly/dispatch"
+WEEKLY_ACK_URL = f"{BASE}/api/guilds/1/weekly/ack"
 
 
 def _event_state(**overrides: object) -> DiscordEventState:
@@ -721,3 +726,90 @@ async def test_get_crafters_raises_not_found_for_non_site_guild_or_undeployed_ro
     respx.get(CRAFTERS_URL).mock(return_value=httpx.Response(404, json={"detail": "not found"}))
     with pytest.raises(NotFoundError):
         await api.get_crafters(1, q="flask")
+
+
+@respx.mock
+async def test_post_weekly_changes_sends_the_batch(api: SideQuestAPI) -> None:
+    route = respx.post(WEEKLY_CHANGES_URL).mock(return_value=httpx.Response(204))
+    change = WeeklyChangeIn(
+        category="Classes",
+        text="Paladin: Judgement buffed.",
+        url="https://forums.example/p/1",
+        published_at="2026-01-05T00:00:00Z",
+    )
+
+    await api.post_weekly_changes(1, [change])
+
+    assert route.call_count == 1
+    assert (
+        route.calls.last.request.content
+        == b'{"changes":[{"category":"Classes","text":"Paladin: Judgement buffed.","url":"https://forums.example/p/1","published_at":"2026-01-05T00:00:00Z"}]}'
+    )
+
+
+@respx.mock
+async def test_post_weekly_changes_splits_more_than_500_into_further_calls(api: SideQuestAPI) -> None:
+    route = respx.post(WEEKLY_CHANGES_URL).mock(return_value=httpx.Response(204))
+    changes = [
+        WeeklyChangeIn(
+            category="Classes",
+            text=f"Change {n}",
+            url=f"https://forums.example/p/{n}",
+            published_at="2026-01-05T00:00:00Z",
+        )
+        for n in range(750)
+    ]
+
+    await api.post_weekly_changes(1, changes)
+
+    assert route.call_count == 2
+    first = json.loads(route.calls[0].request.content)
+    second = json.loads(route.calls[1].request.content)
+    assert len(first["changes"]) == 500
+    assert len(second["changes"]) == 250
+
+
+@respx.mock
+async def test_dispatch_weekly_parses_issue_preview_and_rewards(api: SideQuestAPI) -> None:
+    issue = {
+        "week": "2026-01-05",
+        "number": 3,
+        "headline": "Hyjal Summit opens its gates",
+        "intro": "This week's news.",
+        "sections": [],
+        "lesson": {"title": "Threat basics", "body": ["Tanks pull first."], "tip": "Use Sunder Armor early."},
+        "macros": [],
+        "quiz": {"question": "Who tanks?", "choices": ["The Warrior", "The Paladin"]},
+        "hunt": None,
+        "prize": "A bag",
+        "cover": "",
+        "caption": "",
+    }
+    respx.post(WEEKLY_DISPATCH_URL).mock(
+        return_value=httpx.Response(
+            200, json={"issue": issue, "preview": None, "rewards": [{"discord_id": "7", "title": "Scholar"}]}
+        )
+    )
+
+    result = await api.dispatch_weekly(1)
+
+    assert result.issue is not None
+    assert result.issue.headline == "Hyjal Summit opens its gates"
+    assert result.preview is None
+    assert result.rewards == [WeeklyReward(discord_id="7", title="Scholar")]
+
+
+@respx.mock
+async def test_dispatch_weekly_raises_not_found_for_an_undeployed_route(api: SideQuestAPI) -> None:
+    respx.post(WEEKLY_DISPATCH_URL).mock(return_value=httpx.Response(404, json={"detail": "not found"}))
+    with pytest.raises(NotFoundError):
+        await api.dispatch_weekly(1)
+
+
+@respx.mock
+async def test_ack_weekly_sends_week_preview_and_message_id(api: SideQuestAPI) -> None:
+    route = respx.post(WEEKLY_ACK_URL).mock(return_value=httpx.Response(204))
+
+    await api.ack_weekly(1, "2026-01-05", preview=True, message_id=555)
+
+    assert json.loads(route.calls.last.request.content) == {"week": "2026-01-05", "preview": True, "message_id": "555"}

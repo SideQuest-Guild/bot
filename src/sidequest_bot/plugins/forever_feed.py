@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 
     from sidequest_bot.plugins.class_halls import ClassHallsCog
+    from sidequest_bot.plugins.herald import HeraldCog
     from sidequest_bot.plugins.instance_posts import InstancePostsCog
 
 logger = logging.getLogger(__name__)
@@ -108,6 +109,8 @@ class FeedItem:
     """``(class, embed-ready changes)`` for each class the post has a section for, in post order."""
     instance_changes: tuple[tuple[str, str], ...] = ()
     """``(instance, embed-ready changes)`` for each dungeon or raid the post has a section for, in post order."""
+    profession_changes: tuple[tuple[str, str], ...] = ()
+    """``(profession, embed-ready changes)`` for each profession the post has a section for, in post order."""
 
 
 class TrackerPost(BaseModel):
@@ -247,6 +250,30 @@ def parse_class_changes(raw: str) -> dict[str, str]:
     return parse_named_changes(raw, lambda name: (name,) if name in WOW_CLASSES else ())
 
 
+PROFESSIONS: Final = (
+    "Alchemy",
+    "Blacksmithing",
+    "Enchanting",
+    "Engineering",
+    "Herbalism",
+    "Inscription",
+    "Jewelcrafting",
+    "Leatherworking",
+    "Mining",
+    "Skinning",
+    "Tailoring",
+    "Cooking",
+    "Fishing",
+    "First Aid",
+)
+"""WoW: Forever's profession names, as Blizzard's patch notes spell them."""
+
+
+def parse_profession_changes(raw: str) -> dict[str, str]:
+    """Each profession's changes in a hotfix post: :func:`parse_named_changes` kept to profession names."""
+    return parse_named_changes(raw, lambda name: (name,) if name in PROFESSIONS else ())
+
+
 _TUNING_TITLE: Final = re.compile(
     r"\b(?:nerf(?:s|ed)?|buffed|tuning|adjustments?|changes?|hotfix(?:es|ed)?|fix(?:es|ed)?|reduced|"
     r"increased|increasing|no longer|removed|items? update|grant zero experience|buffs dungeon|new prerequisites)\b",
@@ -303,6 +330,10 @@ def blue_post_item(post: TrackerPost, detail: PostDetail) -> FeedItem:
             for wow_class, changes in parse_class_changes(detail.raw).items()
         ),
         instance_changes=_instance_changes(post.topic_title, detail.raw),
+        profession_changes=tuple(
+            (profession, discourse_to_discord(changes, EMBED_DESCRIPTION_LIMIT))
+            for profession, changes in parse_profession_changes(detail.raw).items()
+        ),
     )
 
 
@@ -479,12 +510,21 @@ class ForeverFeedCog(commands.Cog):
         # loads is not the registered cog's class, so use Discord's unique cog names.
         halls = cast("ClassHallsCog | None", self.bot.get_cog("ClassHallsCog"))
         posts = cast("InstancePostsCog | None", self.bot.get_cog("InstancePostsCog"))
+        herald = cast("HeraldCog | None", self.bot.get_cog("HeraldCog"))
         hall_guilds = [guild for guild in self.bot.guilds if halls and halls.has_halls(guild.id)]
         post_guilds = [guild for guild in self.bot.guilds if posts and posts.has_posts(guild.id)]
-        if not channels and not hall_guilds and not post_guilds:
+        herald_guilds = [guild for guild in self.bot.guilds if herald and herald.wants_changes(guild.id)]
+        if not channels and not hall_guilds and not post_guilds and not herald_guilds:
             return
         blue_items = await self._fetch_blue_items()
-        items = [*blue_items, *await self._fetch_wowhead_items()] if channels or post_guilds else blue_items
+        needs_wowhead = channels or post_guilds or herald_guilds
+        items = [*blue_items, *await self._fetch_wowhead_items()] if needs_wowhead else blue_items
+        if herald is not None:
+            for guild in herald_guilds:
+                try:
+                    await herald.collect_changes(guild, items)
+                except APIError:
+                    logger.warning("Herald change collection failed for guild %s", guild.id, exc_info=True)
         for channel in channels:
             try:
                 await self._post_new(channel, items)

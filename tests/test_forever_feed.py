@@ -25,6 +25,7 @@ from sidequest_bot.plugins.forever_feed import (
     is_forever_post,
     parse_class_changes,
     parse_named_changes,
+    parse_profession_changes,
     parse_wowhead_rss,
     select_unposted,
 )
@@ -318,6 +319,33 @@ class TestParseClassChanges:
         assert parse_class_changes("**Quests**\n\n* **Shen'dralas**\n  * Pylons are shared.\n") == {}
 
 
+PROFESSION_HOTFIX_RAW = """**December 1, 2026**
+
+**Professions**
+
+* **Alchemy**
+  * Flasks now last 2 hours (was 1 hour).
+* **Blacksmithing**
+  * Fixed an issue where some recipes required the wrong reagents.
+
+**Quests**
+
+* **Shen'dralas**
+  * Pylons are shared.
+"""
+
+
+class TestParseProfessionChanges:
+    def test_collects_each_profession_and_skips_loose_mentions(self) -> None:
+        assert parse_profession_changes(PROFESSION_HOTFIX_RAW) == {
+            "Alchemy": "**Professions**\n* Flasks now last 2 hours (was 1 hour).",
+            "Blacksmithing": "**Professions**\n* Fixed an issue where some recipes required the wrong reagents.",
+        }
+
+    def test_post_without_profession_bullets_has_no_changes(self) -> None:
+        assert parse_profession_changes("**Quests**\n\n* **Shen'dralas**\n  * Pylons are shared.\n") == {}
+
+
 INSTANCE_HOTFIX_RAW = """**November 20, 2026**
 
 **Classes**
@@ -521,6 +549,13 @@ class TestPostInstanceChanges:
         assert "Loot from" in changes["Barrow Deeps"]
         assert "Fragments" in changes["Maraudon"]
         assert "five resets" in changes["General changes"]
+
+    def test_profession_sections_are_exposed_as_profession_changes(self) -> None:
+        item = blue_post_item(_post(), PostDetail(raw=PROFESSION_HOTFIX_RAW, cooked=""))
+        assert dict(item.profession_changes) == {
+            "Alchemy": "**Professions**\n* Flasks now last 2 hours (was 1 hour).",
+            "Blacksmithing": "**Professions**\n* Fixed an issue where some recipes required the wrong reagents.",
+        }
 
     def test_standalone_adjustments_not_guides_and_separate_html_lists(self) -> None:
         title = "WoW: Forever Additional Raid Adjustments"

@@ -1,5 +1,6 @@
 """Typed HTTP client for the SideQuest API. The only way the bot talks to the API."""
 
+import itertools
 import logging
 from datetime import date, datetime
 from http import HTTPStatus
@@ -360,6 +361,118 @@ class PullChannelConfig(BaseModel):
 
 
 _PENDING_PULLS = TypeAdapter(list[PendingPull])
+
+WeeklyCategory = Literal["Professions", "Classes", "Raids", "Dungeons", "Blue posts"]
+
+WEEKLY_CHANGES_BATCH = 500
+"""Max entries per ``POST .../weekly/changes`` call; more are sent as further calls."""
+
+
+class WeeklyChangeIn(BaseModel):
+    """One durable change line for ``POST /api/guilds/{id}/weekly/changes``.
+
+    Mirrors the website's contract by hand: the schema isn't in the ``sidequest-common`` pin yet.
+    """
+
+    category: WeeklyCategory
+    text: str = Field(max_length=300)
+    url: str
+    published_at: datetime
+
+
+class WeeklyChangesRequest(BaseModel):
+    """Body for ``POST /api/guilds/{id}/weekly/changes``."""
+
+    changes: list[WeeklyChangeIn]
+
+
+class WeeklyLine(BaseModel):
+    """One line of a :class:`WeeklyIssue` section. ``url`` is empty, relative, or an absolute ``https`` link."""
+
+    text: str
+    url: str = ""
+
+
+class WeeklySection(BaseModel):
+    """One titled group of lines in a :class:`WeeklyIssue`."""
+
+    title: str
+    lines: list[WeeklyLine] = Field(default_factory=list)
+
+
+class WeeklyLesson(BaseModel):
+    """The issue's short lesson: a title, a few body lines, and one tip."""
+
+    title: str
+    body: list[str] = Field(default_factory=list)
+    tip: str
+
+
+class WeeklyMacro(BaseModel):
+    """One class macro the issue shares. ``wow_class`` is ``"General"`` or an exact class name."""
+
+    wow_class: str
+    title: str
+    code: str
+    detail: str
+
+
+class WeeklyQuiz(BaseModel):
+    """The issue's one multiple-choice quiz question."""
+
+    question: str
+    choices: list[str] = Field(default_factory=list)
+
+
+class WeeklyHunt(BaseModel):
+    """The issue's optional scavenger-hunt clue."""
+
+    image: str
+    clue: str
+
+
+class WeeklyIssue(BaseModel):
+    """``GET /api/weekly``'s ``issue`` (and ``preview``), and ``POST .../weekly/dispatch``'s same shape.
+
+    Mirrors the website's public ``Issue`` contract by hand (see ``local://herald.md``): the schema isn't in the
+    ``sidequest-common`` pin yet.
+    """
+
+    week: str
+    number: int
+    headline: str
+    intro: str
+    sections: list[WeeklySection] = Field(default_factory=list)
+    lesson: WeeklyLesson
+    macros: list[WeeklyMacro] = Field(default_factory=list)
+    quiz: WeeklyQuiz
+    hunt: WeeklyHunt | None = None
+    prize: str
+    cover: str = ""
+    caption: str = ""
+
+
+class WeeklyReward(BaseModel):
+    """One cosmetic-role grant in ``POST .../weekly/dispatch``'s ``rewards`` (``title`` has no ``Herald: `` prefix)."""
+
+    discord_id: str
+    title: str
+
+
+class WeeklyDispatch(BaseModel):
+    """``POST /api/guilds/{id}/weekly/dispatch`` (no body): what's newly due to post, if anything."""
+
+    issue: WeeklyIssue | None = None
+    preview: WeeklyIssue | None = None
+    rewards: list[WeeklyReward] = Field(default_factory=list)
+
+
+class WeeklyAck(BaseModel):
+    """Body for ``POST /api/guilds/{id}/weekly/ack``."""
+
+    week: str
+    preview: bool
+    message_id: str
 
 
 class ItemSummary(BaseModel):
@@ -1758,3 +1871,24 @@ class SideQuestAPI:
         """Set (or clear) the guild's pull-review channel."""
         body = PullChannelConfig(channel_id=str(channel_id) if channel_id is not None else None)
         await self._request("PUT", f"{self._guild(guild_id)}/pulls/channel", body=body)
+
+    # --- Weekly Herald
+
+    async def post_weekly_changes(self, guild_id: int, changes: Sequence[WeeklyChangeIn]) -> None:
+        """Append durable change lines for the week's digest, ``WEEKLY_CHANGES_BATCH`` at a time."""
+        path = f"{self._guild(guild_id)}/weekly/changes"
+        for batch in itertools.batched(changes, WEEKLY_CHANGES_BATCH, strict=False):
+            await self._request("POST", path, body=WeeklyChangesRequest(changes=list(batch)))
+
+    async def dispatch_weekly(self, guild_id: int) -> WeeklyDispatch:
+        """What's newly due to post for ``guild_id`` (an issue, a preview, cosmetic-role rewards), if anything.
+
+        The API decides what's due and restricts this to the one configured guild; the bot just posts it.
+        """
+        data = await self._request("POST", f"{self._guild(guild_id)}/weekly/dispatch")
+        return _parse(WeeklyDispatch.model_validate, data)
+
+    async def ack_weekly(self, guild_id: int, week: str, *, preview: bool, message_id: int) -> None:
+        """Confirm ``week``'s issue (or preview) posted as ``message_id``, so it's no longer offered to dispatch."""
+        body = WeeklyAck(week=week, preview=preview, message_id=str(message_id))
+        await self._request("POST", f"{self._guild(guild_id)}/weekly/ack", body=body)

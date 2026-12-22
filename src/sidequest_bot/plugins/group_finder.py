@@ -20,8 +20,8 @@ counts the event's voice minutes only from its channel.
 
 The panel's **PUG group** button (only usable once an officer sets ``GuildConfig.pug_role_id`` with ``/lfg
 pugrole``) spawns a ``pug-<kind>-<n>`` channel plus a temporary per-group role and an invite link whose Community
-Invites ``role_ids`` grant both the guild PUG role and the group role on join, so outside players land seeing only
-their group and #sign-the-ledger. A 60s sweep (``_pug_sweep``) lifts the guild PUG role once a joiner signs in or
+Invites ``role_ids`` grant both the guild PUG role and the group role on join. Temporary roles mirror the shared
+role's guest channel access. A 60s sweep (``_pug_sweep``) lifts the guild PUG role once a joiner signs in or
 is confirmed, and kicks one who's held no live group's PUG role for 30 minutes — but only if every other role
 they hold is the guild PUG role, the gate role, or a group PUG role, so a joiner who picked up any other role is
 never kicked. Teardown deletes a PUG group's invite and role once the channel closes.
@@ -54,6 +54,7 @@ from discord.http import Route
 from sidequest_bot.api_client import APIError, NotFoundError
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors
+from sidequest_bot.lib.forums import CLASS_HALLS_FORUM, INSTANCES_FORUM
 from sidequest_bot.lib.instances import DUNGEONS_HIGH, DUNGEONS_LOW, RAIDS
 from sidequest_bot.plugins.welcome import autorole_block_reason
 from sidequest_common.schemas import (
@@ -293,25 +294,64 @@ def tick_pug_minutes(pug_minutes: int, *, counted_ids: Collection[int], outsider
 
 
 LEDGER_CHANNEL_NAME = "sign-the-ledger"
+# Mirror only the guest-facing channels. Never copy unrelated grants (in particular, other groups' voice access).
+_PUG_CHANNELS = {
+    CLASS_HALLS_FORUM: discord.ForumChannel,
+    INSTANCES_FORUM: discord.ForumChannel,
+    "guest-chat": discord.TextChannel,
+    "pull-reviews": discord.TextChannel,
+    "roles": discord.TextChannel,
+    "The Tavern": discord.VoiceChannel,
+}
+_PUG_ACCESS = discord.Permissions(
+    view_channel=True,
+    read_message_history=True,
+    send_messages=True,
+    add_reactions=True,
+    create_public_threads=True,
+    create_private_threads=True,
+    send_messages_in_threads=True,
+    connect=True,
+).value
+
+
+async def _sync_pug_access(guild: discord.Guild, shared: discord.Role, temporary: discord.Role) -> None:
+    """Use the server's shared PUG overrides as the template, preserving unrelated permission bits."""
+    for channel in guild.channels:
+        kind = _PUG_CHANNELS.get(channel.name)
+        if kind is None or not isinstance(channel, kind):
+            continue
+        allow, deny = channel.overwrites_for(shared).pair()
+        current = channel.overwrites_for(temporary)
+        old_allow, old_deny = current.pair()
+        updated = discord.PermissionOverwrite.from_pair(
+            discord.Permissions((old_allow.value & ~_PUG_ACCESS) | (allow.value & _PUG_ACCESS)),
+            discord.Permissions((old_deny.value & ~_PUG_ACCESS) | (deny.value & _PUG_ACCESS)),
+        )
+        if updated != current:
+            await channel.set_permissions(
+                temporary, overwrite=None if updated.is_empty() else updated, reason="LFG: match PUG guest access"
+            )
 
 
 def pugrole_visibility_message(role_mention: str, visible: list[tuple[str, str]]) -> str:
     """``/lfg pugrole``'s reply: what ``visible`` (``(name, mention)`` channels the PUG role sees) means.
 
-    Asks the officer to hide channels only when the role sees something besides ``#sign-the-ledger``.
+    The roles directory is deliberately not a guest destination.
     """
-    extra = [mention for name, mention in visible if name != LEDGER_CHANNEL_NAME]
+    extra = [
+        mention
+        for name, mention in visible
+        if name != LEDGER_CHANNEL_NAME and (name not in _PUG_CHANNELS or name == "roles")
+    ]
     sees_ledger = any(name == LEDGER_CHANNEL_NAME for name, _ in visible)
     if extra:
         return (
-            f"PUG invites will grant {role_mention}. It can also see {', '.join(extra)}: hide those so outside "
-            f"players only see their group and #{LEDGER_CHANNEL_NAME}."
+            f"PUG invites will grant {role_mention}. It can also see {', '.join(extra)}: hide those "
+            "if they are for members only."
         )
     if sees_ledger:
-        return (
-            f"PUG invites will grant {role_mention}. It sees only #{LEDGER_CHANNEL_NAME}, so outside players will "
-            "see just that and their group. All set."
-        )
+        return f"PUG invites will grant {role_mention}. Guests can see #{LEDGER_CHANNEL_NAME}. All set."
     return (
         f"PUG invites will grant {role_mention}. It can't see #{LEDGER_CHANNEL_NAME}: let it view that channel so "
         "outside players can sign in."
@@ -683,7 +723,7 @@ def build_panel_layout() -> discord.ui.LayoutView:
         )
     container.add_item(
         discord.ui.Section(
-            "**🌐 PUG group**\n-# Invite outside players; they see only their group and #sign-the-ledger",
+            "**🌐 PUG group**\n-# Invite outside players to group voice and guest channels",
             accessory=_in_layout(PugButton()),
         )
     )
@@ -1703,7 +1743,7 @@ class GroupFinderCog(commands.Cog):
             softres_hint = " Start soft reserves from the controls in its chat." if kind == EventKind.RAID else ""
             await interaction.followup.send(
                 f"{KIND_EMOJI[kind]} <#{live.channel_id}> is yours. Share this invite link with outside players — "
-                f"they'll see only this group and #sign-the-ledger: {live.invite_url}{softres_hint}",
+                f"they can join this group and see the guest channels: {live.invite_url}{softres_hint}",
                 ephemeral=True,
             )
             return
@@ -1750,7 +1790,9 @@ class GroupFinderCog(commands.Cog):
                 use_voice_activation=True,
                 reason="LFG: PUG group access",
             )
-        except discord.Forbidden:
+            await _sync_pug_access(guild, pug_role, group_role)
+        except discord.HTTPException:
+            logger.warning("Failed to grant PUG access for channel %s", channel.id, exc_info=True)
             with contextlib.suppress(discord.HTTPException):
                 await group_role.delete(reason="LFG: PUG group setup failed")
             return None
@@ -2616,6 +2658,14 @@ class GroupFinderCog(commands.Cog):
 
     # --- PUG sweep -----------------------------------------------------------------------------------------
 
+    def pug_group_role_ids(self, guild_id: int) -> set[int]:
+        """IDs from live sessions, including groups recovered after a restart."""
+        return {
+            live.pug_role_id
+            for live in self._groups.values()
+            if live.guild_id == guild_id and live.pug_role_id is not None
+        }
+
     @tasks.loop(seconds=PUG_SWEEP_INTERVAL_SECONDS)
     async def _pug_sweep(self) -> None:
         now = datetime.now(UTC)
@@ -2636,11 +2686,13 @@ class GroupFinderCog(commands.Cog):
             role = guild.get_role(config.pug_role_id)
             if role is None:
                 continue
-            group_pug_role_ids = {
-                live.pug_role_id
-                for live in self._groups.values()
-                if live.guild_id == guild.id and live.pug_role_id is not None
-            }
+            group_pug_role_ids = self.pug_group_role_ids(guild.id)
+            for role_id in group_pug_role_ids:
+                if (temporary := guild.get_role(role_id)) is not None:
+                    try:
+                        await _sync_pug_access(guild, role, temporary)
+                    except discord.HTTPException:
+                        logger.warning("Failed to sync PUG access for role %s", role_id, exc_info=True)
             for member in list(role.members):
                 await self._sweep_pug_member(guild, member, config, group_pug_role_ids, now)
 
@@ -2897,8 +2949,7 @@ class GroupFinderCog(commands.Cog):
     ) -> None:
         """Update ``GuildConfig.pug_role_id`` after checking the invoker may configure it and the bot may grant it.
 
-        Replies with the channels ``role`` can currently see, so the admin can tell at a glance whether it's hidden
-        down to #sign-the-ledger as intended before sharing any PUG invite links.
+        Warn about unexpected visibility before sharing any PUG invite links.
         """
         guild = interaction.guild
         if guild is None or not isinstance(interaction.user, discord.Member):
@@ -2915,7 +2966,7 @@ class GroupFinderCog(commands.Cog):
         visible = [
             (channel.name, channel.mention)
             for channel in guild.channels
-            if isinstance(channel, discord.TextChannel | discord.VoiceChannel)
+            if isinstance(channel, discord.TextChannel | discord.VoiceChannel | discord.ForumChannel)
             and channel.permissions_for(role).view_channel
         ]
         await interaction.response.send_message(pugrole_visibility_message(role.mention, visible), ephemeral=True)

@@ -19,6 +19,7 @@
 
 - Dungeon and raid threads now receive Blizzard hotfixes and Wowhead tuning reports. General changes covers shared rules.
 - PUG readers can no longer join an existing Class Hall reaction when reactions are disabled.
+- Existing and new PUG group roles now follow the shared PUG role's guest channel access, including view-only access to The Tavern.
 
 ## v0.1.0 (2026-10-30)
 

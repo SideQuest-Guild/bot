@@ -17,7 +17,7 @@ menu lives (moved there with ``/rolemenu move``).
 """
 
 import logging
-from typing import Final
+from typing import TYPE_CHECKING, Final, cast
 
 import discord
 from discord.ext import commands, tasks
@@ -27,6 +27,9 @@ from sidequest_bot.lib.class_guides import CLASS_GUIDES
 from sidequest_bot.lib.embeds import link_button
 from sidequest_bot.lib.forums import CLASS_HALLS_FORUM, find_post
 from sidequest_bot.plugins.characters import class_color
+
+if TYPE_CHECKING:
+    from sidequest_bot.plugins.group_finder import GroupFinderCog
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +223,9 @@ class ClassHallsCog(commands.Cog):
             return
         config = await self.bot.configs.get(member.guild.id)
         if config.pug_role_id is None or member.get_role(config.pug_role_id) is None:
-            return
+            finder = cast("GroupFinderCog | None", self.bot.get_cog("GroupFinderCog"))
+            if finder is None or not any(member.get_role(rid) for rid in finder.pug_group_role_ids(member.guild.id)):
+                return
         try:
             await thread.get_partial_message(payload.message_id).remove_reaction(payload.emoji, member)
         except discord.NotFound:

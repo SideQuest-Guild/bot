@@ -84,6 +84,65 @@ def _interaction(*, guild: object, user: object) -> Mock:
     return interaction
 
 
+async def test_new_and_recovered_pug_roles_inherit_only_guest_access() -> None:
+    shared = make_role(5, "PUG")
+    raid = make_channel(discord.VoiceChannel, 50, "pug-raid-1", {})
+    read_only = discord.PermissionOverwrite(
+        view_channel=True, send_messages=False, add_reactions=False, send_messages_in_threads=False
+    )
+    reviews = discord.PermissionOverwrite(
+        view_channel=True, send_messages=False, create_public_threads=True, send_messages_in_threads=True
+    )
+    tavern = make_channel(
+        discord.VoiceChannel, 51, "The Tavern", {shared: discord.PermissionOverwrite(view_channel=True, connect=False)}
+    )
+    roles = make_channel(discord.TextChannel, 52, "roles", {shared: discord.PermissionOverwrite(view_channel=False)})
+    halls = make_channel(discord.ForumChannel, 53, "class-halls", {shared: read_only})
+    dungeons = make_channel(discord.ForumChannel, 54, "dungeons-and-raids", {shared: read_only})
+    pulls = make_channel(discord.TextChannel, 55, "pull-reviews", {shared: reviews})
+    guest = make_channel(
+        discord.TextChannel,
+        56,
+        "guest-chat",
+        {shared: discord.PermissionOverwrite(view_channel=True, send_messages=True)},
+    )
+    other = make_channel(discord.VoiceChannel, 57, "pug-raid-2", {shared: discord.PermissionOverwrite(connect=True)})
+    guild = make_guild(
+        [make_role(1, "@everyone"), shared], [raid, other, tavern, roles, halls, dungeons, pulls, guest], []
+    )
+    cog = _make_cog(guild=guild)
+    config = SimpleNamespace(pug_role_id=shared.id)
+    cog.bot.http = SimpleNamespace(request=AsyncMock(return_value={"code": "invite"}))
+    temporary, _ = await cog._setup_pug_group(guild, raid, config)
+    assert raid.overwrites[temporary].connect is True
+    assert temporary not in other.overwrites
+    assert halls.overwrites[temporary] == read_only
+    assert dungeons.overwrites[temporary] == read_only
+    assert pulls.overwrites[temporary] == reviews
+    assert guest.overwrites[temporary].send_messages is True
+    assert roles.overwrites[temporary].view_channel is False
+    assert tavern.overwrites[temporary].view_channel is True
+    assert tavern.overwrites[temporary].connect is False
+
+    # An existing group missed provisioning, with an unrelated restriction already in place.
+    existing = make_role(6, "PUG · pug-raid-2")
+    guild.roles.append(existing)
+    tavern.overwrites[existing] = discord.PermissionOverwrite(speak=False)
+    cog.bot.guilds = [guild]
+    cog.bot.configs = SimpleNamespace(get=AsyncMock(return_value=config))
+    cog._recovered_guild_ids = {guild.id}
+    for role in (temporary, existing):
+        live = _live_group(guild_id=guild.id, pug_role_id=role.id)
+        cog._groups[live.session_id] = live
+    await cog._pug_sweep.coro(cog)
+    await cog._pug_sweep.coro(cog)
+    assert tavern.overwrites[existing].connect is False
+    assert tavern.overwrites[existing].speak is False
+    assert roles.overwrites[existing].view_channel is False
+    assert tavern.set_permissions.await_count == 2
+    assert pulls.overwrites[existing] == reviews
+
+
 class TestIsListenIn:
     def test_true_when_speak_denied(self) -> None:
         assert is_listen_in(discord.PermissionOverwrite(speak=False)) is True

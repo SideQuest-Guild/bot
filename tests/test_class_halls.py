@@ -130,13 +130,20 @@ async def test_pug_cannot_join_an_existing_hall_reaction_but_regular_readers_are
     cog = _cog(member.guild)
     cog.bot.configs = MagicMock(get=AsyncMock(return_value=SimpleNamespace(pug_role_id=55)))
     payload = MagicMock(member=member, channel_id=10, message_id=20, emoji="existing")
-    member.get_role.return_value = None
+    cog.bot.get_cog.return_value.pug_group_role_ids.return_value = {66}
+    roles = {}
+    member.get_role.side_effect = roles.get
     await cog.on_raw_reaction_add(payload)
-    member.get_role.return_value = _role(55, "PUG")
-    await cog.on_raw_reaction_add(payload)
+    message.remove_reaction.assert_not_awaited()
+    for rid in (55, 66):
+        roles.clear()
+        roles[rid] = _role(rid, "PUG")
+        await cog.on_raw_reaction_add(payload)
+        message.remove_reaction.assert_awaited_once_with("existing", member)
+        message.remove_reaction.reset_mock()
     hall.parent.permissions_for.return_value.add_reactions = True
     await cog.on_raw_reaction_add(payload)
-    message.remove_reaction.assert_awaited_once_with("existing", member)
+    message.remove_reaction.assert_not_awaited()
 
 
 class TestChooserPost:

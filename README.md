@@ -139,8 +139,10 @@ lives there.
   its chat is kept for officers for 30 days. Every event thread and weekly-board card has an **Open voice** button that
   opens a group voice channel for that event, or links the one already open.
 - **PUG groups.** The **PUG group** button in `#lfg` asks what kind of group, then opens a `pug-raid-1` style voice
-  channel and gives you an invite link for players outside the guild. Anyone who joins with it sees only that group's
-  channel and `#sign-the-ledger`. Thirty minutes after the group ends, the bot removes them from the server, unless
+  channel and gives you an invite link for players outside the guild. Guests can chat in `#guest-chat`, read Class
+  Halls and Dungeons and Raids, and start or reply to threads in `#pull-reviews`. They can see who's in The Tavern
+  but can't join it or see `#roles`. Each group's temporary role follows the shared PUG role's settings for those
+  channels. Thirty minutes after the group ends, the bot removes guests from the server, unless
   they signed the ledger or a Quest Master confirmed them. Each PUG group has its own temporary role, deleted when the
   group ends. Hosting earns badges: **Open Road** for the first PUG group that keeps an outside player and a guild
   member together for ten minutes, **Crossroads Host** for ten of those, and **Caravan Master** for twenty-five.

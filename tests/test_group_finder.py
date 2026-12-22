@@ -47,6 +47,21 @@ class TestPugroleVisibilityMessage:
         assert "hide those" in text
         assert "All set" not in text
 
+    def test_expected_guest_channels_do_not_trigger_a_hide_warning_but_roles_does(self) -> None:
+        visible = [
+            (name, name)
+            for name in (
+                "sign-the-ledger",
+                "The Tavern",
+                "guest-chat",
+                "pull-reviews",
+                "class-halls",
+                "dungeons-and-raids",
+            )
+        ]
+        assert "All set" in pugrole_visibility_message("@PUG", visible)
+        assert "#roles" in pugrole_visibility_message("@PUG", [*visible, ("roles", "#roles")])
+
     def test_ledger_hidden_asks_to_show_it(self) -> None:
         text = pugrole_visibility_message("@PUG", [])
         assert "can't see #sign-the-ledger" in text

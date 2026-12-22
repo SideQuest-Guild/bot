@@ -125,6 +125,9 @@ lives there.
 - **Idle threads.** Two days with no new messages in a report or response thread, and the bot asks right there
   whether it should stay open or close, with **Close** and **Keep open** buttons; the reporter (for a report) or
   any officer can answer. Left unanswered for a day, it closes itself with a note saying so.
+- **Voice jail.** In `#moderator-only`, choose **Jail a member** and select someone in voice. They spend five
+  minutes in a private voice room. The bot returns them if they're still connected and can still join the original
+  channel, then deletes the room. Officers, GMs, moderators and bots are exempt. Text chat is unaffected.
 - **Moderator guide.** `#moderator-only` has a pinned post explaining moderation cases: how reports work, which
   commands and automod open a case, what the bot does when you act, how to review cases with `/cases`, `/case` and
   `/reason` or on the website, and why Discord's own menus skip the case book. The bot checks it every hour and edits

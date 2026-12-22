@@ -105,13 +105,19 @@ def _normalize(name: str) -> str:
     return text.removeprefix("the ")
 
 
-_INSTANCE_NAMES: Final = DUNGEONS_LOW + DUNGEONS_HIGH + RAIDS
-_DIRECT: Final[dict[str, tuple[str, ...]]] = {_normalize(name): (name,) for name in _INSTANCE_NAMES}
+GENERAL_CHANGES: Final = "General changes"
+INSTANCE_NAMES: Final = (*DUNGEONS_LOW, *DUNGEONS_HIGH, *RAIDS, GENERAL_CHANGES)
+_DIRECT: Final[dict[str, tuple[str, ...]]] = {_normalize(name): (name,) for name in INSTANCE_NAMES}
 """Every instance post name, normalized, mapped to itself: covers an exact name with any spelling of its
 separator ("Dire Maul: East"/"Dire Maul - East"/"Dire Maul East"), a leading "The", or a curly apostrophe."""
 
 _ALIASES: Final[dict[str, tuple[str, ...]]] = {
     "dire maul": ("Dire Maul: East", "Dire Maul: West", "Dire Maul: North"),
+    "dire maul tribute": ("Dire Maul: North",),
+    "mauraudon": ("Maraudon",),
+    "ubrs": ("Upper Blackrock Spire",),
+    "lbrs": ("Lower Blackrock Spire",),
+    "brd": ("Blackrock Depths",),
     "scarlet monastery": (
         "Scarlet Monastery: Graveyard",
         "Scarlet Monastery: Library",
@@ -132,3 +138,16 @@ def resolve_instances(name: str) -> tuple[str, ...]:
     """The instance post names a hotfix-post bullet called ``name`` covers; empty if it doesn't name an instance."""
     key = _normalize(name)
     return _ALIASES.get(key) or _DIRECT.get(key, ())
+
+
+# Prefer the full wing name over a shorter alias inside it, e.g. Upper Blackrock Spire.
+_MENTION: Final = re.compile(
+    r"\b(?:" + "|".join(map(re.escape, sorted(_DIRECT | _ALIASES, key=len, reverse=True))) + r")\b"
+)
+
+
+def mentioned_instances(text: str) -> tuple[str, ...]:
+    """Distinct named destinations in a tuning headline or an individual hotfix bullet."""
+    return tuple(
+        dict.fromkeys(name for hit in _MENTION.finditer(_normalize(text)) for name in resolve_instances(hit[0]))
+    )

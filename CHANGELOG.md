@@ -15,6 +15,11 @@
 - Quiet report and response threads get asked to close after two days, and close themselves a day later if nobody
   answers
 
+### Fixed
+
+- Dungeon and raid threads now receive Blizzard hotfixes and Wowhead tuning reports. General changes covers shared rules.
+- PUG readers can no longer join an existing Class Hall reaction when reactions are disabled.
+
 ## v0.1.0 (2026-10-30)
 
 ### New

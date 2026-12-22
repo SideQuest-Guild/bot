@@ -15,7 +15,7 @@ from discord.ext import commands, tasks
 
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.forums import CLASS_HALLS_FORUM, INSTANCES_FORUM, find_post
-from sidequest_bot.lib.instances import DUNGEONS_HIGH, DUNGEONS_LOW, GUIDE_URLS, RAIDS
+from sidequest_bot.lib.instances import GENERAL_CHANGES, GUIDE_URLS, INSTANCE_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -23,16 +23,15 @@ SWEEP_INTERVAL_HOURS: Final = 6
 INSTANCES_TOPIC: Final = "Blizzard's WoW: Forever hotfixes for each dungeon and raid, one post per instance."
 CREATE_FORUM_REASON: Final = "Posting a thread per WoW: Forever dungeon and raid"
 
-INSTANCE_NAMES: Final = DUNGEONS_LOW + DUNGEONS_HIGH + RAIDS
-"""Every instance post's title, in the order the posts are created in."""
-
 
 def starter_text(instance: str) -> str:
     """The post's starter message: the guild's guide link for ``instance``, if there is one, then what it's for."""
+    if instance == GENERAL_CHANGES:
+        return "Dungeon and raid updates that apply across instances, including XP, resets and loot rules."
     lines = [f"**{instance}**"]
     if (url := GUIDE_URLS.get(instance)) is not None:
         lines.append(f"Guild guide: {url}")
-    lines.append(f"Blizzard hotfixes that change {instance} are posted here.")
+    lines.append(f"Blizzard hotfixes and Wowhead tuning reports for {instance} are posted here.")
     return "\n".join(lines)
 
 

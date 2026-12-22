@@ -18,15 +18,16 @@ and ``instance_posts``): Blizzard's hotfix posts list a class's or an instance's
 top-level ``* **<Name>**`` bullet, and each name's lists go to its own thread as their own embed, whether or not the
 guild has a feed channel. A thread gets every item from the last ``MAX_AGE`` it doesn't have yet; its history is read
 once per run and remembered after that.
+Instance threads also receive standalone tuning announcements and Wowhead reports of changes between blue posts.
 """
 
 import html
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 import discord
 import httpx
@@ -40,14 +41,15 @@ from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluate
 from sidequest_bot.lib.class_guides import WOW_CLASSES
 from sidequest_bot.lib.embeds import DESCRIPTION_LIMIT as EMBED_DESCRIPTION_LIMIT
 from sidequest_bot.lib.embeds import Colors
-from sidequest_bot.lib.instances import resolve_instances
+from sidequest_bot.lib.instances import GENERAL_CHANGES, INSTANCE_NAMES, mentioned_instances, resolve_instances
 from sidequest_bot.plugins.characters import class_color
-from sidequest_bot.plugins.class_halls import ClassHallsCog
-from sidequest_bot.plugins.instance_posts import INSTANCE_NAMES, InstancePostsCog
 from sidequest_common.schemas import GuildConfigUpdate
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+
+    from sidequest_bot.plugins.class_halls import ClassHallsCog
+    from sidequest_bot.plugins.instance_posts import InstancePostsCog
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +167,7 @@ def _markdown_link(match: re.Match[str]) -> str:
     return f"[{text}]({html.unescape(match[1])})" if text else ""
 
 
-def discourse_to_discord(raw: str, limit: int = DESCRIPTION_LIMIT) -> str:
+def discourse_to_discord(raw: str, limit: int | None = DESCRIPTION_LIMIT) -> str:
     """Discourse post Markdown reshaped for an embed description, cut at a line break to fit ``limit``.
 
     Inline images go (an embed shows only one, set separately), HTML links become Markdown links (dropped if
@@ -179,7 +181,7 @@ def discourse_to_discord(raw: str, limit: int = DESCRIPTION_LIMIT) -> str:
     text = _HTML_TAG_RE.sub("", text)
     text = _HEADING_RE.sub(lambda match: f"**{match[1].strip('* ')}**", text)
     text = _BLANK_RUN_RE.sub("\n\n", text).strip()
-    return clip(text, limit)
+    return clip(text, limit) if limit is not None else text
 
 
 def first_image_url(cooked: str) -> str | None:
@@ -194,13 +196,17 @@ def first_image_url(cooked: str) -> str | None:
     return None
 
 
-def parse_named_changes(raw: str, resolve: Callable[[str], tuple[str, ...]]) -> dict[str, str]:
+def parse_named_changes(
+    raw: str,
+    resolve: Callable[[str], tuple[str, ...]],
+    *,
+    loose_bullet: Callable[[str, str], tuple[str, ...]] | None = None,
+) -> dict[str, str]:
     """Each key's changes in a hotfix post, as the lists nested under every ``* **<Name>**`` bullet ``resolve`` matches.
 
     A key can turn up in several sections (``**Classes**`` and ``**Items**``, or ``**Dungeons**`` and ``**Items**``,
-    say); its lists are joined in post order, each under its section's bold name, children dedented one level. Loose
-    mentions ("Shadow Priests can now hold a torch") aren't sorted out: only the bullet structure Blizzard uses for
-    named changes counts.
+    say); its lists are joined in post order, each under its section's bold name, children dedented one level.
+    Class halls require explicit group names. Instance posts also accept individual top-level changes.
     """
     changes: dict[str, dict[str, list[str]]] = {}
     section = ""
@@ -209,20 +215,25 @@ def parse_named_changes(raw: str, resolve: Callable[[str], tuple[str, ...]]) -> 
     for line in raw.splitlines():
         if not line.strip():
             continue
+        # A named instance can itself be indented (Onyxia under Hyjal, Dec 16).
+        bullet = _CLASS_BULLET_RE.match(line.lstrip() if loose_bullet else line)
+        keys = resolve(bullet[1].strip()) if bullet else ()
         depth = len(line) - len(line.lstrip())
-        if depth:
-            if targets is not None:
+        if depth and not keys:
+            if targets:
                 indent = indent or depth
-                content = line[min(indent, depth) :]
                 for target in targets:
-                    target.append(content)
+                    target.append(line[min(indent, depth) :])
             continue
-        targets = None
         if header := _SECTION_RE.match(line):
             section = (header[1] or header[2]).strip()
-        elif (bullet := _CLASS_BULLET_RE.match(line)) and (keys := resolve(bullet[1].strip())):
-            targets = [changes.setdefault(key, {}).setdefault(section, []) for key in keys]
-            indent = 0
+        elif not bullet and loose_bullet:
+            keys = loose_bullet(section, line)
+        targets = [changes.setdefault(key, {}).setdefault(section, []) for key in keys]
+        indent = 0
+        if not bullet:
+            for target in targets:
+                target.append(line)
     rendered: dict[str, str] = {}
     for key, sections in changes.items():
         parts = ["\n".join([f"**{name}**", *body] if name else body) for name, body in sections.items() if body]
@@ -234,6 +245,47 @@ def parse_named_changes(raw: str, resolve: Callable[[str], tuple[str, ...]]) -> 
 def parse_class_changes(raw: str) -> dict[str, str]:
     """Each class's changes in a hotfix post: :func:`parse_named_changes` kept to Blizzard's class names."""
     return parse_named_changes(raw, lambda name: (name,) if name in WOW_CLASSES else ())
+
+
+_TUNING_TITLE: Final = re.compile(
+    r"\b(?:nerf(?:s|ed)?|buffed|tuning|adjustments?|changes?|hotfix(?:es|ed)?|fix(?:es|ed)?|reduced|"
+    r"increased|increasing|no longer|removed|items? update|grant zero experience|buffs dungeon|new prerequisites)\b",
+    re.IGNORECASE,
+)
+_GENERAL_TITLE: Final = re.compile(r"\b(?:dungeons?|raids?)\b", re.IGNORECASE)
+_HTML_INSTANCE: Final = re.compile(r"<strong>([^<]+)</strong></p>\s*<ul>(.*?)(?=<p>|$)", re.DOTALL)
+_HTML_BULLET: Final = re.compile(r"<li>(.*?)(?=</li>|<ul>|\n|$)")
+
+
+def _announcement_targets(title: str, body: str) -> tuple[str, ...]:
+    """Route specific tuning reports, not encounter guides, loot discoveries or previews."""
+    if not _TUNING_TITLE.search(title) or re.search(r"\b(?:preview|teaser|PTR|beta)\b", title, re.IGNORECASE):
+        return ()
+    if named := mentioned_instances(title):
+        return named
+    if "raid launch" in title.lower() or ("hotfixes" in title.lower() and not _GENERAL_TITLE.search(title)):
+        return ()
+    return mentioned_instances(body) or ((GENERAL_CHANGES,) if _GENERAL_TITLE.search(title) else ())
+
+
+def _loose_instance_bullet(section: str, line: str) -> tuple[str, ...]:
+    if not line.startswith(("* ", "- ")) or line.startswith(("* *", "- *")):
+        return ()
+    if names := mentioned_instances(line):
+        return names
+    return (GENERAL_CHANGES,) if section in {"Dungeons", "Raids", "Dungeons and Raids"} else ()
+
+
+def _instance_changes(title: str, raw: str) -> tuple[tuple[str, str], ...]:
+    """Per-instance sections, or a standalone announcement when no structured list is present."""
+    changes = parse_named_changes(raw, resolve_instances, loose_bullet=_loose_instance_bullet)
+    for heading, body in _HTML_INSTANCE.findall(raw):
+        for name in resolve_instances(html.unescape(heading)):
+            bullets = [html.unescape(_ANY_TAG_RE.sub("", line)).strip() for line in _HTML_BULLET.findall(body)]
+            changes[name] = "\n".join(f"* {text}" for text in bullets if text)
+    if not changes:
+        changes = dict.fromkeys(_announcement_targets(title, raw), raw)
+    return tuple((name, discourse_to_discord(text, None)) for name, text in changes.items() if text)
 
 
 def blue_post_item(post: TrackerPost, detail: PostDetail) -> FeedItem:
@@ -250,10 +302,7 @@ def blue_post_item(post: TrackerPost, detail: PostDetail) -> FeedItem:
             (wow_class, discourse_to_discord(changes, EMBED_DESCRIPTION_LIMIT))
             for wow_class, changes in parse_class_changes(detail.raw).items()
         ),
-        instance_changes=tuple(
-            (instance, discourse_to_discord(changes, EMBED_DESCRIPTION_LIMIT))
-            for instance, changes in parse_named_changes(detail.raw, resolve_instances).items()
-        ),
+        instance_changes=_instance_changes(post.topic_title, detail.raw),
     )
 
 
@@ -281,14 +330,16 @@ def parse_wowhead_rss(xml_text: str) -> list[FeedItem]:
         except TypeError, ValueError:
             continue
         media = node.find(_MEDIA_CONTENT)
+        teaser = wowhead_teaser(node.findtext("description") or "")
         items.append(
             FeedItem(
                 source="wowhead",
                 url=link,
                 title=title,
                 published_at=published_at,
-                body=wowhead_teaser(node.findtext("description") or ""),
+                body=teaser,
                 byline="Wowhead",
+                instance_changes=tuple((name, teaser or title) for name in _announcement_targets(title, teaser)),
                 image_url=media.get("url") if media is not None else None,
             )
         )
@@ -350,6 +401,33 @@ def build_instance_change_embed(item: FeedItem, instance: str, changes: str) -> 
     return embed
 
 
+def instance_parts(item: FeedItem) -> Iterator[FeedItem]:
+    """Keep long raid notes intact, with a separate dedupe link for each continuation."""
+    if all(len(text) <= EMBED_DESCRIPTION_LIMIT for _, text in item.instance_changes):
+        yield item
+        return
+    for name, changes in item.instance_changes:
+        text = changes
+        part = 1
+        while text:
+            end = EMBED_DESCRIPTION_LIMIT
+            if len(text) > end:
+                # Prefer splitting before a boss, then between bullets.
+                end = text.rfind("\n* **", 0, EMBED_DESCRIPTION_LIMIT)
+                if end <= 0:
+                    end = text.rfind("\n", 0, EMBED_DESCRIPTION_LIMIT)
+                if end <= 0:
+                    end = EMBED_DESCRIPTION_LIMIT
+            yield replace(
+                item,
+                url=item.url if part == 1 else f"{item.url}#part-{part}",
+                title=item.title if part == 1 else f"{item.title} (part {part})",
+                instance_changes=((name, text[:end]),),
+            )
+            text = text[end:].lstrip("\n")
+            part += 1
+
+
 class ForeverFeedCog(commands.Cog):
     """Periodic WoW: Forever news poll, posting new items to each guild's ``forever_feed_channel_id``."""
 
@@ -397,34 +475,28 @@ class ForeverFeedCog(commands.Cog):
     @tasks.loop(seconds=CHECK_INTERVAL_SECONDS)
     async def _check_loop(self) -> None:
         channels = await self._feed_channels()
-        halls = self.bot.get_cog("ClassHallsCog")
-        posts = self.bot.get_cog("InstancePostsCog")
-        hall_guilds = (
-            [guild for guild in self.bot.guilds if halls.has_halls(guild.id)]
-            if isinstance(halls, ClassHallsCog)
-            else []
-        )
-        post_guilds = (
-            [guild for guild in self.bot.guilds if posts.has_posts(guild.id)]
-            if isinstance(posts, InstancePostsCog)
-            else []
-        )
+        # load_extension executes each module afresh. A class imported before its extension
+        # loads is not the registered cog's class, so use Discord's unique cog names.
+        halls = cast("ClassHallsCog | None", self.bot.get_cog("ClassHallsCog"))
+        posts = cast("InstancePostsCog | None", self.bot.get_cog("InstancePostsCog"))
+        hall_guilds = [guild for guild in self.bot.guilds if halls and halls.has_halls(guild.id)]
+        post_guilds = [guild for guild in self.bot.guilds if posts and posts.has_posts(guild.id)]
         if not channels and not hall_guilds and not post_guilds:
             return
         blue_items = await self._fetch_blue_items()
-        items = [*blue_items, *await self._fetch_wowhead_items()] if channels else blue_items
+        items = [*blue_items, *await self._fetch_wowhead_items()] if channels or post_guilds else blue_items
         for channel in channels:
             try:
                 await self._post_new(channel, items)
             except discord.HTTPException:
                 # Must not escape: an unhandled exception stops a tasks.loop for good. Retried next tick.
                 logger.warning("Forever feed post failed in channel %s", channel.id, exc_info=True)
-        if isinstance(halls, ClassHallsCog):
+        if halls is not None:
             for guild in hall_guilds:
                 await self._post_class_changes(halls, guild, blue_items)
-        if isinstance(posts, InstancePostsCog):
+        if posts is not None:
             for guild in post_guilds:
-                await self._post_instance_changes(posts, guild, blue_items)
+                await self._post_instance_changes(posts, guild, items)
 
     @_check_loop.before_loop
     async def _before_check_loop(self) -> None:
@@ -528,16 +600,17 @@ class ForeverFeedCog(commands.Cog):
         """
         now = datetime.now(UTC)
         for name in names:
-            changes = {item.url: text for item in items for key, text in changes_of(item) if key == name}
+            changes = {item.url: (item, text) for item in items for key, text in changes_of(item) if key == name}
             if not changes or (thread := await find_thread(guild, name)) is None:
                 continue
             try:
                 posted = await self._posted_urls(thread)
-                fresh = select_unposted((i for i in items if i.url in changes), posted, has_history=True, now=now)
+                relevant = (item for item, _ in changes.values())
+                fresh = select_unposted(relevant, posted, has_history=True, now=now)
                 if not fresh or not await reopen(thread):
                     continue
                 for item in fresh:
-                    await thread.send(embed=build_embed(item, name, changes[item.url]))
+                    await thread.send(embed=build_embed(item, name, changes[item.url][1]))
                     posted.add(item.url)
             except discord.HTTPException:
                 # Must not escape the loop either; whatever didn't post is retried next tick.
@@ -561,7 +634,7 @@ class ForeverFeedCog(commands.Cog):
         """Each item's instance sections into that instance's post in ``guild``, oldest first, skipping posted ones."""
         await self._post_named_changes(
             guild,
-            items,
+            [part for item in items if item.instance_changes for part in instance_parts(item)],
             INSTANCE_NAMES,
             find_thread=posts.find_post,
             reopen=posts.reopen,

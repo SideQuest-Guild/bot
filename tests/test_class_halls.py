@@ -78,7 +78,7 @@ def _guild(roles: list[MagicMock], halls: list[MagicMock]) -> MagicMock:
 
 def _cog(guild: MagicMock) -> ClassHallsCog:
     cog = ClassHallsCog.__new__(ClassHallsCog)
-    cog.bot = SimpleNamespace(guilds=[guild], user=SimpleNamespace(id=BOT_ID))
+    cog.bot = MagicMock(guilds=[guild], user=SimpleNamespace(id=BOT_ID))
     cog._hall_ids = {}
     return cog
 
@@ -116,6 +116,27 @@ def _forum(threads: list[MagicMock], created: MagicMock | None = None) -> MagicM
     forum.archived_threads = _messages([])
     forum.create_thread = AsyncMock(return_value=SimpleNamespace(thread=created))
     return forum
+
+
+async def test_pug_cannot_join_an_existing_hall_reaction_but_regular_readers_are_untouched() -> None:
+    hall = _hall(10, "Mage Hall")
+    hall.parent = MagicMock(spec=discord.ForumChannel)
+    hall.parent.name = "class-halls"
+    hall.parent.permissions_for.return_value.add_reactions = False
+    message = hall.get_partial_message.return_value
+    message.remove_reaction = AsyncMock()
+    member = MagicMock(spec=discord.Member, bot=False)
+    member.guild.get_thread.return_value = hall
+    cog = _cog(member.guild)
+    cog.bot.configs = MagicMock(get=AsyncMock(return_value=SimpleNamespace(pug_role_id=55)))
+    payload = MagicMock(member=member, channel_id=10, message_id=20, emoji="existing")
+    member.get_role.return_value = None
+    await cog.on_raw_reaction_add(payload)
+    member.get_role.return_value = _role(55, "PUG")
+    await cog.on_raw_reaction_add(payload)
+    hall.parent.permissions_for.return_value.add_reactions = True
+    await cog.on_raw_reaction_add(payload)
+    message.remove_reaction.assert_awaited_once_with("existing", member)
 
 
 class TestChooserPost:

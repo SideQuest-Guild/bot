@@ -14,9 +14,12 @@ from sidequest_bot.plugins.forever_feed import (
     FORUMS_URL,
     MAX_AGE,
     TRACKER_URL,
+    WOWHEAD_RSS_URL,
     FeedItem,
     ForeverFeedCog,
+    PostDetail,
     TrackerPost,
+    blue_post_item,
     discourse_to_discord,
     first_image_url,
     is_forever_post,
@@ -179,7 +182,7 @@ def _channel(history: list[SimpleNamespace]) -> MagicMock:
 
 def _cog(http: httpx.AsyncClient | None = None) -> ForeverFeedCog:
     cog = ForeverFeedCog.__new__(ForeverFeedCog)
-    cog.bot = SimpleNamespace(user=SimpleNamespace(id=BOT_ID))
+    cog.bot = MagicMock(user=SimpleNamespace(id=BOT_ID))
     cog._http = http or httpx.AsyncClient()
     cog._category_is_forever = {}
     cog._blue_items = {}
@@ -445,7 +448,7 @@ class TestPostClassChanges:
         shaman = _thread(504, [])
         halls = _halls({"Shaman": shaman})
         cog = _cog()
-        cog.bot = SimpleNamespace(user=SimpleNamespace(id=BOT_ID), guilds=[MagicMock()], get_cog=lambda _: halls)
+        cog.bot = MagicMock(user=SimpleNamespace(id=BOT_ID), guilds=[MagicMock()], get_cog={"ClassHallsCog": halls}.get)
         cog._feed_channels = AsyncMock(return_value=[])
 
         await cog._check_loop.coro(cog)
@@ -474,6 +477,82 @@ def _posts(posts: dict[str, MagicMock]) -> MagicMock:
 
 
 class TestPostInstanceChanges:
+    @respx.mock
+    async def test_registered_extension_routes_both_sources_without_a_feed_channel(self) -> None:
+        # discord.py re-executes extension modules, so the registered object needn't share the imported class.
+        thread = _thread(650, [])
+        posts = SimpleNamespace(
+            has_posts=lambda _: True,
+            find_post=AsyncMock(return_value=thread),
+            reopen=AsyncMock(return_value=True),
+        )
+        cog = _cog()
+        cog.bot = MagicMock(
+            user=SimpleNamespace(id=BOT_ID), guilds=[MagicMock()], get_cog={"InstancePostsCog": posts}.get
+        )
+        cog._feed_channels = AsyncMock(return_value=[])
+        cog._fetch_blue_items = AsyncMock(return_value=[_instance_item("https://f/p/7", {"Barrow Deeps": "Fix"})])
+        date = datetime.now(UTC).strftime("%a, %d %b %Y %H:%M:%S GMT")
+        xml = f"""<rss><channel><item><title>Eighth Boss of Barrow Deeps Nerfed</title>
+          <category>Forever</category><link>https://www.wowhead.com/forever/news=384318</link>
+          <pubDate>{date}</pubDate><description>Health reduced.</description></item></channel></rss>"""
+        respx.get(WOWHEAD_RSS_URL).mock(return_value=httpx.Response(200, text=xml))
+        await cog._check_loop.coro(cog)
+        await cog._check_loop.coro(cog)
+        assert [call.kwargs["embed"].description for call in thread.send.await_args_list] == ["Fix", "Health reduced."]
+        assert all(call.args[1] == "Barrow Deeps" for call in posts.find_post.await_args_list)
+
+    def test_misindented_onyxia_and_unheaded_changes_stay_with_their_own_instances(self) -> None:
+        raw = """**Dungeons and Raids**
+* **Hyjal Summit**
+  * **The Wild King**
+    * Health reduced.
+  * **Onyxia**
+    * Whelps reduced.
+* **Mauraudon**
+  * Fragments now drop.
+* Each dungeon now allows five resets.
+**Items**
+* Loot from Barrow Deeps and Onyxia\u2019s Lair was improved."""
+        changes = dict(blue_post_item(_post(), PostDetail(raw=raw, cooked="")).instance_changes)
+        assert "Whelps" not in changes["Hyjal Summit"]
+        assert "Whelps" in changes["Onyxia's Lair"]
+        assert "Loot from" in changes["Onyxia's Lair"]
+        assert "Loot from" in changes["Barrow Deeps"]
+        assert "Fragments" in changes["Maraudon"]
+        assert "five resets" in changes["General changes"]
+
+    def test_standalone_adjustments_not_guides_and_separate_html_lists(self) -> None:
+        title = "WoW: Forever Additional Raid Adjustments"
+        post = _post(topic_title=title)
+        body = PostDetail(raw="Hyjal Summit and Barrow Deeps will change.", cooked="")
+        assert [name for name, _ in blue_post_item(post, body).instance_changes] == ["Hyjal Summit", "Barrow Deeps"]
+        assert not blue_post_item(_post(topic_title="Barrow Deeps guide"), body).instance_changes
+        html = (
+            "<p>Intro: Onyxia</p><p><strong>Barrow Deeps</strong></p><ul><li>Damage reduced by 25%.</li></ul>"
+            "<p><strong>Hyjal Summit</strong></p><ul><li>Bandalar&rsquo;s health reduced.</li></ul>"
+        )
+        assert dict(blue_post_item(post, PostDetail(raw=html, cooked=html)).instance_changes) == {
+            "Barrow Deeps": "* Damage reduced by 25%.",
+            "Hyjal Summit": "* Bandalar\u2019s health reduced.",
+        }
+
+    async def test_long_raid_notes_resume_after_the_last_posted_part(self) -> None:
+        changes = (
+            "* **Bandalar**\n" + "* Health reduced.\n" * 220 + "* **The Wild King**\n" + "* Damage reduced.\n" * 50
+        )
+        item = _instance_item("https://f/p/4", {"Hyjal Summit": changes, "Barrow Deeps": "Other changes."})
+        hyjal = _thread(605, [_message(BOT_ID, [item.url])])
+        barrow = _thread(606, [])
+        posts = _posts({"Hyjal Summit": hyjal, "Barrow Deeps": barrow})
+        cog = _cog()
+        await cog._post_instance_changes(posts, MagicMock(), [item])
+        await cog._post_instance_changes(posts, MagicMock(), [item])
+        assert hyjal.send.await_count == 1
+        assert hyjal.send.await_args.kwargs["embed"].description.startswith("* **The Wild King**")
+        assert barrow.send.await_count == 1
+        assert barrow.send.await_args.kwargs["embed"].description == "Other changes."
+
     async def test_each_instance_post_gets_only_its_own_new_changes(self) -> None:
         posted = _instance_item("https://f/p/1", {"Uldaman": "* Old fix."})
         fresh = _instance_item("https://f/p/2", {"Uldaman": "* New fix.", "Sunken Temple": "* Temple fix."})

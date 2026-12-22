@@ -204,6 +204,29 @@ class ClassHallsCog(commands.Cog):
     # --- Role changes ----------------------------------------------------------------------------------------
 
     @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        """Discord's Add Reactions deny doesn't prevent clicking an emoji that's already present."""
+        member = payload.member
+        if member is None or member.bot:
+            return
+        thread = member.guild.get_thread(payload.channel_id)
+        if (
+            thread is None
+            or not isinstance(thread.parent, discord.ForumChannel)
+            or thread.parent.name != CLASS_HALLS_FORUM
+        ):
+            return
+        if thread.parent.permissions_for(member).add_reactions:
+            return
+        config = await self.bot.configs.get(member.guild.id)
+        if config.pug_role_id is None or member.get_role(config.pug_role_id) is None:
+            return
+        try:
+            await thread.get_partial_message(payload.message_id).remove_reaction(payload.emoji, member)
+        except discord.NotFound:
+            return  # Message or reaction already gone.
+
+    @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
         """Follow ``after`` into the halls of roles they gained, and out of the ones they lost."""
         if after.bot:

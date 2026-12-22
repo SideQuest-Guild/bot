@@ -10,6 +10,7 @@ import discord
 from sidequest_bot.api_client import (
     APIError,
     NotFoundError,
+    WeeklyCorrection,
     WeeklyDispatch,
     WeeklyIssue,
     WeeklyLesson,
@@ -100,6 +101,7 @@ def _guild(*, channels: list[object] | None = None, guild_id: int = 42) -> Magic
     guild = MagicMock(spec=discord.Guild)
     guild.id = guild_id
     guild.text_channels = channels or []
+    guild.roles = []
     guild.channels = channels or []
     return guild
 
@@ -416,6 +418,51 @@ class TestDispatchLoop:
         await cog._dispatch_loop.coro(cog)
 
         api.dispatch_weekly.assert_not_awaited()
+
+    async def test_titles_exist_before_anyone_earns_one(self) -> None:
+        guild = _guild(channels=[_channel(news=True)])
+        guild.roles = [_safe_role()]
+        api = AsyncMock()
+        api.dispatch_weekly.return_value = WeeklyDispatch()
+        cog = _cog(api=api, guilds=[guild])
+
+        async def create(**kwargs):
+            role = _safe_role(kwargs["name"])
+            guild.roles.append(role)
+            return role
+
+        guild.create_role = AsyncMock(side_effect=create)
+        await cog._dispatch_loop.coro(cog)
+        await cog._dispatch_loop.coro(cog)
+        assert {role.name for role in guild.roles} == {f"Herald: {title}" for title in COSMETIC_ROLE_TITLES}
+        assert guild.create_role.await_count == len(COSMETIC_ROLE_TITLES) - 1
+        for call in guild.create_role.await_args_list:
+            assert call.kwargs["permissions"].value == 0
+            assert not call.kwargs["hoist"]
+            assert not call.kwargs["mentionable"]
+        guild.get_member.assert_not_called()
+
+    async def test_correction_replaces_original_image_and_embed_only(self) -> None:
+        news = _channel(news=True)
+        guild = _guild(channels=[news])
+        api = AsyncMock()
+        cog = _cog(api=api)
+        message = MagicMock(author=cog.bot.user, embeds=[build_issue_embed(_issue(), BASE_URL, preview=False)])
+        message.edit = AsyncMock()
+        news.fetch_message = AsyncMock(return_value=message)
+        issue = _issue(revision=3, headline="Macros for absolute beginners")
+        result = WeeklyDispatch(correction=WeeklyCorrection(issue=issue, message_id=555))
+        await cog._handle_dispatch(guild, news, result)
+        news.send.assert_not_awaited()
+        assert message.edit.await_args is not None
+        edit = message.edit.await_args.kwargs
+        assert edit["embed"].title == issue.headline
+        assert edit["attachments"][0].description == issue.headline
+        api.ack_weekly.assert_awaited_once_with(guild.id, issue.week, preview=False, message_id=555, revision=3)
+        message.author = SimpleNamespace(id=2)
+        await cog._handle_dispatch(guild, news, result)
+        message.edit.assert_awaited_once()
+        api.ack_weekly.assert_awaited_once()
 
     async def test_posts_a_new_issue_and_acks_it(self) -> None:
         news = _channel(news=True, history=[])

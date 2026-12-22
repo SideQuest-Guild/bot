@@ -440,6 +440,7 @@ class WeeklyIssue(BaseModel):
 
     week: str
     number: int
+    revision: int = 1
     headline: str
     intro: str
     sections: list[WeeklySection] = Field(default_factory=list)
@@ -459,12 +460,20 @@ class WeeklyReward(BaseModel):
     title: str
 
 
+class WeeklyCorrection(BaseModel):
+    """A replacement for a specific, previously acknowledged News post."""
+
+    message_id: int
+    issue: WeeklyIssue
+
+
 class WeeklyDispatch(BaseModel):
     """``POST /api/guilds/{id}/weekly/dispatch`` (no body): what's newly due to post, if anything."""
 
     issue: WeeklyIssue | None = None
     preview: WeeklyIssue | None = None
     rewards: list[WeeklyReward] = Field(default_factory=list)
+    correction: WeeklyCorrection | None = None
 
 
 class WeeklyAck(BaseModel):
@@ -473,6 +482,7 @@ class WeeklyAck(BaseModel):
     week: str
     preview: bool
     message_id: str
+    revision: int = 1
 
 
 class ItemSummary(BaseModel):
@@ -1888,7 +1898,7 @@ class SideQuestAPI:
         data = await self._request("POST", f"{self._guild(guild_id)}/weekly/dispatch")
         return _parse(WeeklyDispatch.model_validate, data)
 
-    async def ack_weekly(self, guild_id: int, week: str, *, preview: bool, message_id: int) -> None:
+    async def ack_weekly(self, guild_id: int, week: str, *, preview: bool, message_id: int, revision: int = 1) -> None:
         """Confirm ``week``'s issue (or preview) posted as ``message_id``, so it's no longer offered to dispatch."""
-        body = WeeklyAck(week=week, preview=preview, message_id=str(message_id))
+        body = WeeklyAck(week=week, preview=preview, message_id=str(message_id), revision=revision)
         await self._request("POST", f"{self._guild(guild_id)}/weekly/ack", body=body)

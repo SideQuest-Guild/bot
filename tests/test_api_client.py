@@ -810,6 +810,11 @@ async def test_dispatch_weekly_raises_not_found_for_an_undeployed_route(api: Sid
 async def test_ack_weekly_sends_week_preview_and_message_id(api: SideQuestAPI) -> None:
     route = respx.post(WEEKLY_ACK_URL).mock(return_value=httpx.Response(204))
 
-    await api.ack_weekly(1, "2026-01-05", preview=True, message_id=555)
+    await api.ack_weekly(1, "2026-01-05", preview=False, message_id=555, revision=3)
 
-    assert json.loads(route.calls.last.request.content) == {"week": "2026-01-05", "preview": True, "message_id": "555"}
+    assert json.loads(route.calls.last.request.content) == {
+        "week": "2026-01-05",
+        "preview": False,
+        "message_id": "555",
+        "revision": 3,
+    }

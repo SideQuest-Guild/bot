@@ -315,6 +315,9 @@ class HeraldCog(commands.Cog):
                 continue
             self._not_found_at.pop(guild.id, None)
             await self._handle_dispatch(guild, news, result)
+            # Only a successful dispatch proves this is the configured guild.
+            for title in sorted(COSMETIC_ROLE_TITLES - {reward.title for reward in result.rewards}):
+                await self._ensure_role(guild, title)
 
     @_dispatch_loop.before_loop
     async def _before_dispatch_loop(self) -> None:
@@ -330,12 +333,37 @@ class HeraldCog(commands.Cog):
     async def _handle_dispatch(self, guild: discord.Guild, news: discord.TextChannel, result: WeeklyDispatch) -> None:
         if result.issue is not None:
             await self._publish(guild, news, result.issue, preview=False)
+        if result.correction is not None:
+            await self._correct(guild, news, result.correction.issue, result.correction.message_id)
         if result.preview is not None:
             officers = find_text_channel(guild, OFFICER_CHANNEL_NAME)
             if officers is not None:
                 await self._publish(guild, officers, result.preview, preview=True)
         if result.rewards:
             await self._grant_rewards(guild, result.rewards)
+
+    async def _correct(
+        self, guild: discord.Guild, news: discord.TextChannel, issue: WeeklyIssue, message_id: int
+    ) -> None:
+        try:
+            message = await news.fetch_message(message_id)
+            marker = _footer_marker(issue.week, preview=False)
+            if message.author != self.bot.user or not any(e.footer.text == marker for e in message.embeds):
+                logger.warning("Refusing to replace unrelated News message %s", message_id)
+                return
+            embed, file = await self._front_page(issue, preview=False)
+            await message.edit(embed=embed, attachments=[file])
+            await self.bot.api.ack_weekly(
+                guild.id, issue.week, preview=False, message_id=message_id, revision=issue.revision
+            )
+        except discord.HTTPException, APIError:
+            logger.warning("Couldn't correct Herald message %s", message_id, exc_info=True)
+
+    async def _front_page(self, issue: WeeklyIssue, *, preview: bool) -> tuple[discord.Embed, discord.File]:
+        embed = build_issue_embed(issue, self._web.BASE_URL, preview=preview)
+        embed.set_image(url="attachment://herald.png")
+        image = await asyncio.to_thread(render_newspaper, issue)
+        return embed, discord.File(io.BytesIO(image), filename="herald.png", description=issue.headline)
 
     async def _publish(
         self, guild: discord.Guild, channel: discord.TextChannel, issue: WeeklyIssue, *, preview: bool
@@ -348,11 +376,8 @@ class HeraldCog(commands.Cog):
             logger.warning("Couldn't check Herald history in channel %s", channel.id, exc_info=True)
             return
         if message is None:
-            embed = build_issue_embed(issue, self._web.BASE_URL, preview=preview)
+            embed, file = await self._front_page(issue, preview=preview)
             view = build_issue_view(self._web.BASE_URL, issue.week, preview=preview)
-            embed.set_image(url="attachment://herald.png")
-            image = await asyncio.to_thread(render_newspaper, issue)
-            file = discord.File(io.BytesIO(image), filename="herald.png", description=issue.headline)
             try:
                 message = await channel.send(embed=embed, view=view, file=file)
             except discord.HTTPException:

@@ -151,7 +151,8 @@ class PullReviewCog(commands.Cog):
     async def _announce(
         self, guild: discord.Guild, pull: PendingPull
     ) -> discord.Message | discord.PartialMessage | None:
-        if pull.channel_id is None:
+        if pull.channel_id is None or pull.summary.pug:
+            # The API sends no channel for a PUG pull; this is belt-and-suspenders against ever leaking one.
             return None
         channel = guild.get_channel(int(pull.channel_id))
         if not isinstance(channel, discord.TextChannel):

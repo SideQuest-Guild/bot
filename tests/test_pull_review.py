@@ -14,6 +14,7 @@ from sidequest_bot.api_client import (
     NotFoundError,
     PendingPull,
     PullEncounter,
+    PullRecord,
     PullReview,
     PullSummary,
 )
@@ -213,6 +214,39 @@ class TestStatsEmbed:
         next_field = next(field for field in embed.fields if field.name == "Next pull")
         assert "Spread 8 yards" in next_field.value
         assert next_field.value.count("- ") == 2
+
+    def test_kill_with_records_lists_them_and_the_earlier_night_tally(self) -> None:
+        kill_summary = _summary(encounter={"id": 1, "name": "Ancient of Decay", "success": True, "fight_ms": 210000})
+        pull = _pull(
+            summary=kill_summary,
+            records=[PullRecord(name="Coffee", metric="DPS", value=512.4, previous_best=480.1)],
+            night_records=2,
+        )
+        embed = build_stats_embed(pull, guide_boss=None)
+        records_field = next(field for field in embed.fields if field.name == "Personal records")
+        assert "Coffee: 512 DPS (prev 480)" in records_field.value
+        assert "+2 more earlier tonight" in records_field.value
+
+    def test_kill_with_no_records_and_no_night_records_has_no_records_field(self) -> None:
+        kill_summary = _summary(encounter={"id": 1, "name": "Ancient of Decay", "success": True, "fight_ms": 210000})
+        embed = build_stats_embed(_pull(summary=kill_summary), guide_boss=None)
+        assert not any(field.name == "Personal records" for field in embed.fields)
+
+    def test_wipe_shows_best_so_far_and_kill_wipe_tally(self) -> None:
+        night = [
+            NightPull(id="n1", attempt=1, encounter_name="Ancient of Decay", success=False, boss_hp_pct_end=60.0),
+            NightPull(id="n2", attempt=2, encounter_name="Ancient of Decay", success=True, boss_hp_pct_end=0.0),
+        ]
+        pull = _pull(summary=_summary(boss_hp_pct_end=35.0), attempt=3, night=night)
+        embed = build_stats_embed(pull, guide_boss=None)
+        progress_field = next(field for field in embed.fields if field.name == "Night progress")
+        assert "Best so far: 35% (attempt 3)" in progress_field.value
+        assert "1 kill, 2 wipes tonight" in progress_field.value
+
+    def test_kill_has_no_night_progress_field(self) -> None:
+        kill_summary = _summary(encounter={"id": 1, "name": "Ancient of Decay", "success": True, "fight_ms": 210000})
+        embed = build_stats_embed(_pull(summary=kill_summary), guide_boss=None)
+        assert not any(field.name == "Night progress" for field in embed.fields)
 
 
 class TestPromptBuilding:
@@ -616,6 +650,18 @@ class TestPollLoop404Backoff:
 
 
 class TestPullAnnouncement:
+    async def test_pug_pulls_are_never_announced_even_with_a_channel_set(self) -> None:
+        guild = Mock(spec=discord.Guild, id=GUILD_ID)
+        channel = Mock(spec=discord.TextChannel, id=42)
+        guild.get_channel.return_value = channel
+        channel.send = AsyncMock()
+        api = AsyncMock()
+        cog = _make_cog(api=api, guild=guild)
+        pull = _pull(channel_id="42", summary=_summary(pug=True))
+        message = await cog._announce(guild, pull)
+        assert message is None
+        channel.send.assert_not_awaited()
+
     async def test_new_pulls_announced_once_before_guide_or_model_finishes(self) -> None:
         guild = Mock(spec=discord.Guild, id=GUILD_ID)
         channel = Mock(spec=discord.TextChannel, id=42)

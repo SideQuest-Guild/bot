@@ -22,6 +22,7 @@ from sidequest_bot.api_client import (
     PendingPull,
     PullDeath,
     PullEncounter,
+    PullRecord,
     PullReview,
     PullSummary,
 )
@@ -50,6 +51,7 @@ MAX_PLAYERS_PER_DAMAGE_SOURCE = 5
 MAX_KICK_ABILITIES_SHOWN = 5
 MAX_DISPEL_ABILITIES_SHOWN = 5
 MAX_NIGHT_ENTRIES = 5
+MAX_RECORDS_SHOWN = 5
 GUIDE_CACHE_TTL_SECONDS = 600
 DEATH_CLUSTER_WINDOW_MS = 10000
 DEATH_CLUSTER_MIN_COUNT = 3
@@ -428,11 +430,54 @@ def pull_title(encounter: PullEncounter, attempt: int, boss_hp_pct_end: float | 
     return f"Wipe {attempt} · {encounter.name} · {pct}"
 
 
+def record_lines(records: Iterable[PullRecord], *, limit: int = MAX_RECORDS_SHOWN) -> list[str]:
+    """``"name: value metric (prev previous_best)"`` for each personal best, up to ``limit``."""
+    return [
+        f"{record.name}: {record.value:,.0f} {record.metric} (prev {record.previous_best:,.0f})"
+        for record in list(records)[:limit]
+    ]
+
+
+def best_wipe_pct(pull: PendingPull) -> tuple[float, int] | None:
+    """``(boss hp%, attempt)`` for the closest call tonight (this pull included), or ``None`` with no wipes yet."""
+    candidates = [
+        (entry.boss_hp_pct_end, entry.attempt)
+        for entry in pull.night
+        if not entry.success and entry.boss_hp_pct_end is not None
+    ]
+    if not pull.summary.encounter.success and pull.summary.boss_hp_pct_end is not None:
+        candidates.append((pull.summary.boss_hp_pct_end, pull.attempt))
+    return min(candidates, key=lambda pair: pair[0]) if candidates else None
+
+
+def night_tally(pull: PendingPull) -> tuple[int, int]:
+    """``(kills, wipes)`` tonight on this boss, this pull included."""
+    kills = sum(1 for entry in pull.night if entry.success) + (1 if pull.summary.encounter.success else 0)
+    wipes = sum(1 for entry in pull.night if not entry.success) + (0 if pull.summary.encounter.success else 1)
+    return kills, wipes
+
+
+def night_progress_lines(pull: PendingPull) -> list[str]:
+    """Running total tonight: the closest call so far, and the kill/wipe tally, for a wipe's embed."""
+    lines = []
+    best = best_wipe_pct(pull)
+    if best is not None:
+        pct, attempt = best
+        lines.append(f"Best so far: {pct:.0f}% (attempt {attempt})")
+    kills, wipes = night_tally(pull)
+    tally = f"{kills} kill" + ("s" if kills != 1 else "")
+    tally += f", {wipes} wipe" + ("s" if wipes != 1 else "")
+    lines.append(f"{tally} tonight")
+    return lines
+
+
 def build_stats_embed(pull: PendingPull, *, guide_boss: GuideBoss | None, tanks: Iterable[int] = ()) -> discord.Embed:
     """The stats embed posted the moment a pull is seen: title, deaths, damage taken, duration.
 
     No AI content yet; :func:`apply_review_to_embed` adds that once the review is ready. ``tanks`` keeps a
-    ``front`` ability's expected hits on a tank out of "Damage taken" (see :func:`top_damage_sources`).
+    ``front`` ability's expected hits on a tank out of "Damage taken" (see :func:`top_damage_sources`). A kill
+    adds any personal bests it set (plus a tally of earlier ones tonight); a wipe adds the night's running
+    progress (the closest call so far, and the kill/wipe tally).
     """
     summary = pull.summary
     encounter = summary.encounter
@@ -456,6 +501,14 @@ def build_stats_embed(pull: PendingPull, *, guide_boss: GuideBoss | None, tanks:
             inline=False,
         )
     embed.add_field(name="Duration", value=format_fight_duration(encounter.fight_ms), inline=True)
+    if encounter.success:
+        lines = record_lines(pull.records)
+        if lines or pull.night_records:
+            if pull.night_records:
+                lines.append(f"+{pull.night_records} more earlier tonight")
+            embed.add_field(name="Personal records", value=truncate("\n".join(lines)), inline=False)
+    else:
+        embed.add_field(name="Night progress", value=truncate("\n".join(night_progress_lines(pull))), inline=True)
     return embed
 
 

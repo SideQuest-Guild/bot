@@ -267,6 +267,9 @@ class PullSummary(BaseModel):
     encounter: PullEncounter
     last_seen_ms: dict[int, int] = Field(default_factory=dict)
     boss_hp_pct_end: float | None = None
+    pug: bool = False
+    """Whether this pull belongs to a pickup run, never a guild raid. The API sends no ``channel_id`` for a PUG
+    pull, and the bot double-checks this flag itself before posting (see ``pull_review``'s ``_announce``)."""
     units: list[PullUnit] = Field(default_factory=list)
     deaths: list[PullDeath] = Field(default_factory=list)
     damage_taken: list[PullDamageTaken] = Field(default_factory=list)
@@ -312,6 +315,19 @@ class NightPull(BaseModel):
     deaths: list[NightPullDeath] = Field(default_factory=list)
 
 
+class PullRecord(BaseModel):
+    """One personal-best improvement set on this pull's kill (``PendingPull.records``).
+
+    ``metric`` is the throughput kind the record was set in; ``value`` is this kill's number, ``previous_best``
+    the prior record it beat. Only genuine improvements over earlier kills, never a first-ever number.
+    """
+
+    name: str
+    metric: Literal["DPS", "HPS"]
+    value: float
+    previous_best: float
+
+
 PullReviewStatus = Literal["pending", "done", "failed", "skipped"]
 
 
@@ -326,6 +342,10 @@ class PendingPull(BaseModel):
     review_status: PullReviewStatus
     summary: PullSummary
     night: list[NightPull] = Field(default_factory=list)
+    records: list[PullRecord] = Field(default_factory=list)
+    """Personal bests this kill set, vs each player's prior best kill of the same boss. Empty on a wipe."""
+    night_records: int = 0
+    """Count of personal bests set on *earlier* kills tonight (not this pull's own ``records``)."""
 
 
 class PullReviewPlayerNote(BaseModel):

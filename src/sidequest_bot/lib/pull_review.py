@@ -56,9 +56,18 @@ GUIDE_CACHE_TTL_SECONDS = 600
 DEATH_CLUSTER_WINDOW_MS = 10000
 DEATH_CLUSTER_MIN_COUNT = 3
 
-CLASS_BY_SPEC_ID: dict[int, str] = {1482: "Mage", 1484: "Druid", 1486: "Paladin", 1488: "Rogue", 1489: "Shaman"}
-"""Verified Forever spec ids from the COMBATANT_INFO class-id slot (``/tmp/sylvanai``'s reference doc). An id
-missing here is unverified, so :func:`unit_class` omits it rather than guessing."""
+CLASS_BY_SPEC_ID: dict[int, str] = {
+    1482: "Mage",
+    1484: "Druid",
+    1485: "Hunter",
+    1486: "Paladin",
+    1487: "Priest",
+    1488: "Rogue",
+    1489: "Shaman",
+    1490: "Warlock",
+    1491: "Warrior",
+}
+"""Forever's COMBATANT_INFO class ids, checked against the class spells each cast in the guild's own logs."""
 _OBVIOUS_ROLE_BY_CLASS: dict[str, str] = {"Mage": "DPS", "Rogue": "DPS"}
 """Classes with only one possible role in WoW: Forever's spec lineup. The rest (Druid/Paladin/Shaman) can tank,
 heal, or DPS, so :func:`unit_role` omits them rather than guessing."""
@@ -720,9 +729,32 @@ def parse_review_json(text: str) -> PullReview | None:
 
 # --- Pull analysis (contract section 2: kill targets, DPS/HPS checks, raid-chat callouts) --------------------
 
+TANK_ABILITIES = frozenset(
+    {
+        "Taunt",
+        "Growl",
+        "Mocking Blow",
+        "Challenging Shout",
+        "Challenging Roar",
+        "Hand of Reckoning",
+        "Righteous Defense",
+        "Shield Slam",
+        "Shield Block",
+        "Shield Wall",
+        "Revenge",
+        "Holy Shield",
+        "Avenger's Shield",
+        "Maul",
+    }
+)
+"""Abilities only a tank keeps using: taunts, shield blocks and bear attacks."""
+TANK_CLASSES = frozenset({None, "Warrior", "Paladin", "Druid", "Shaman"})
+MIN_TANK_ABILITY_USES = 3
+TANK_ABILITY_HIT_SHARE = 0.04
+"""A player using tank abilities counts as a tank from this share of the pull's melee hits."""
 TANK_MELEE_HIT_SHARE = 0.15
-"""A player taking at least this share of the primary boss's total melee hits counts as a tank."""
-MAX_TANKS = 3
+"""Without tank abilities, a non-healer on a class that can tank needs this share."""
+MIN_TANK_HITS = 3
 TIER_NAMES: tuple[str, str, str] = ("reasonable", "stretch", "optimal")
 BENCHMARK_DPS: dict[str, int] = {"reasonable": 300, "stretch": 400, "optimal": 525}
 """Derived kill targets' per-DPS-player benchmark, from the guild's own pulls.
@@ -799,26 +831,32 @@ def _folded_totals(summary: PullSummary) -> dict[int, dict[str, int]]:
     return folded
 
 
-def _detect_tanks(summary: PullSummary, boss_unit: int | None) -> list[int]:
-    """Players who took at least :data:`TANK_MELEE_HIT_SHARE` of the primary boss's melee hits, at most 3."""
-    if boss_unit is None:
-        return []
-    boss_npc_id = summary.units[boss_unit].npc_id
-    if boss_npc_id is None:
-        return []
+def _detect_tanks(summary: PullSummary, folded: dict[int, dict[str, int]]) -> list[int]:
+    """Who tanked, most melee hits first. The site's pull page uses the same rule (``rolesOf``).
+
+    Counts melee hits from every enemy, not just the boss: an upload keeps one melee row per player, named after the
+    first enemy to land one, so a boss's own hits can't be told apart from its adds'.
+    """
     hits_by_unit: dict[int, int] = {}
     for row in summary.damage_taken:
-        if row.source_npc_id != boss_npc_id or (row.spell_id != 1 and row.spell != "Melee"):
+        if row.spell_id != 1 and row.spell != "Melee":
             continue
-        if not (0 <= row.unit < len(summary.units)) or summary.units[row.unit].kind != "player":
-            continue
-        hits_by_unit[row.unit] = hits_by_unit.get(row.unit, 0) + row.hits
+        if 0 <= row.unit < len(summary.units) and summary.units[row.unit].kind == "player":
+            hits_by_unit[row.unit] = hits_by_unit.get(row.unit, 0) + row.hits
     total_hits = sum(hits_by_unit.values())
-    if total_hits == 0:
-        return []
-    candidates = [(unit, hits) for unit, hits in hits_by_unit.items() if hits / total_hits >= TANK_MELEE_HIT_SHARE]
-    candidates.sort(key=lambda pair: pair[1], reverse=True)
-    return [unit for unit, _hits in candidates[:MAX_TANKS]]
+    uses = Counter(cast.unit for cast in summary.player_casts or () if cast.spell in TANK_ABILITIES)
+
+    def tanked(unit: int, hits: int) -> bool:
+        if uses[unit] >= MIN_TANK_ABILITY_USES and hits >= TANK_ABILITY_HIT_SHARE * total_hits:
+            return True
+        return (
+            hits >= max(MIN_TANK_HITS, TANK_MELEE_HIT_SHARE * total_hits)
+            and folded[unit]["healing_done"] <= folded[unit]["damage_done"]
+            and unit_class(summary, unit) in TANK_CLASSES
+        )
+
+    by_hits = sorted(hits_by_unit.items(), key=lambda pair: pair[1], reverse=True)
+    return [unit for unit, hits in by_hits if tanked(unit, hits)]
 
 
 def _detect_roles(
@@ -971,7 +1009,7 @@ def compute_analysis(summary: PullSummary, guide_boss: GuideBoss | None) -> Pull
     boss_unit = _primary_boss_unit(summary)
     boss_max_hp = summary.units[boss_unit].max_hp if boss_unit is not None else None
     folded = _folded_totals(summary)
-    tanks = _detect_tanks(summary, boss_unit)
+    tanks = _detect_tanks(summary, folded)
     healers, dps = _detect_roles(summary, tanks, folded)
     tank_set, healer_set = set(tanks), set(healers)
 

@@ -210,6 +210,13 @@ class PullEnemyCast(BaseModel):
     target: int | None = None
 
 
+class PullPlayerCast(BaseModel):
+    """One successful cast by a player (``PullSummary.player_casts``)."""
+
+    unit: int
+    spell: str
+
+
 class PullInterrupt(BaseModel):
     """One interrupted enemy cast (``PullSummary.interrupts``)."""
 
@@ -276,6 +283,8 @@ class PullSummary(BaseModel):
     totals: list[PullUnitTotals] = Field(default_factory=list)
     boss_hp: list[tuple[int, float]] = Field(default_factory=list)
     enemy_casts: list[PullEnemyCast] = Field(default_factory=list)
+    player_casts: list[PullPlayerCast] | None = None
+    """``None`` from a Companion too old to record them."""
     interrupts: list[PullInterrupt] = Field(default_factory=list)
     debuffs: list[PullDebuff] = Field(default_factory=list)
     dispels: list[PullDispel] = Field(default_factory=list)

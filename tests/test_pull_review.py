@@ -914,19 +914,60 @@ class TestComputeAnalysisRoles:
         assert tank.need is None
         assert tank.verdict is None
 
-    def test_at_most_three_tanks_most_hits_first(self) -> None:
+    def test_tanks_are_everyone_with_a_big_share_most_hits_first(self) -> None:
+        assert self._tanks([20, 40, 30, 9, 1]) == [1, 2, 0]
+
+    def test_add_tanks_and_a_boss_tank_with_few_hits_all_count(self) -> None:
+        """The guild's 12:24 Elder Minderel kill: the boss tank took 12% of the melee hits, but kept blocking."""
+        assert self._tanks(
+            [497, 232, 130, 51, 164], uses=[300, 22, 220, 0, 0], classes=[1484, 1486, 1491, 1489, 1490]
+        ) == [
+            0,
+            1,
+            2,
+        ]
+
+    def test_a_chased_healer_a_caster_and_one_stray_taunt_are_not_tanks(self) -> None:
+        tanks = self._tanks([50, 25, 20, 5], uses=[9, 0, 0, 1], classes=[1491, 1486, 1482, 1491], healers={1})
+        assert tanks == [0]
+
+    def test_a_couple_of_hits_name_nobody(self) -> None:
+        assert self._tanks([0, 2]) == []
+
+    @staticmethod
+    def _tanks(
+        hits: list[int],
+        *,
+        uses: list[int] | None = None,
+        classes: list[int] | None = None,
+        healers: frozenset[int] | set[int] = frozenset(),
+    ) -> list[int]:
+        """Tanks for one player per entry; every hit is credited to an add, the way real uploads often do it."""
         summary = _summary(
-            units=[_unit(f"Player{i}") for i in range(5)] + [_unit("Boss", kind="boss", npc_id=100, max_hp=1000)],
+            units=[
+                *(_unit(f"Player{i}", spec_id=classes[i] if classes else None) for i in range(len(hits))),
+                _unit("Boss", kind="boss", npc_id=100, max_hp=1000),
+            ],
             damage_taken=[
-                {"unit": 0, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 40, "amount": 1},
-                {"unit": 1, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 30, "amount": 1},
-                {"unit": 2, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 20, "amount": 1},
-                {"unit": 3, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 9, "amount": 1},
-                {"unit": 4, "spell_id": 1, "spell": "Melee", "source_npc_id": 100, "hits": 1, "amount": 1},
+                {"unit": i, "spell_id": 1, "spell": "Melee", "source_npc_id": 7, "hits": n, "amount": n}
+                for i, n in enumerate(hits)
+                if n
+            ],
+            totals=[
+                {
+                    "unit": i,
+                    "damage_done": 1 if i in healers else 100,
+                    "healing_done": 100 if i in healers else 1,
+                    "overhealing": 0,
+                    "damage_taken": 1,
+                }
+                for i in range(len(hits))
+            ],
+            player_casts=[
+                {"t": 0, "unit": i, "spell_id": 2, "spell": "Taunt"} for i, n in enumerate(uses or []) for _ in range(n)
             ],
         )
-        analysis = compute_analysis(summary, None)
-        assert analysis.tanks == [0, 1, 2]  # 40/100, 30/100, 20/100 all clear 15%; 9/100 and 1/100 don't
+        return compute_analysis(summary, None).tanks
 
     def test_a_player_brought_back_after_dying_counts_the_whole_fight(self) -> None:
         def _death(unit: int, t: int) -> dict:

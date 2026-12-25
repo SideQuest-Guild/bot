@@ -572,7 +572,7 @@ class SimModal(discord.ui.Modal, title="Compare gear"):
         self.add_item(discord.ui.Label(text="Wearing now (blank uses Battle.net)", component=self.wearing))
         self.add_item(discord.ui.Label(text="Fight settings, spec or talents", component=self.options))
 
-    async def on_submit(self, interaction: discord.Interaction[SideQuestBot]) -> None:
+    async def on_submit(self, interaction: discord.Interaction) -> None:
         """Return results only to the member who submitted this form."""
         if not self.character.value.strip() or not self.swaps.value.strip():
             await interaction.response.send_message("Enter a character and at least one item to try.", ephemeral=True)
@@ -665,7 +665,7 @@ class SimCog(commands.Cog):
         self.start_poll(message, reply, parsed)
 
     def start_poll(
-        self, source: discord.Message | discord.Interaction[SideQuestBot], reply: discord.Message, parsed: ParsedSim
+        self, source: discord.Message | discord.Interaction, reply: discord.Message, parsed: ParsedSim
     ) -> None:
         """Charge the job to the requesting member whether it came from the forum or the modal."""
         user = source.user if isinstance(source, discord.Interaction) else source.author
@@ -675,7 +675,7 @@ class SimCog(commands.Cog):
         task.add_done_callback(self._polls.discard)
 
     async def _poll(
-        self, message: discord.Message | discord.Interaction[SideQuestBot], reply: discord.Message, request: SimRequest
+        self, message: discord.Message | discord.Interaction, reply: discord.Message, request: SimRequest
     ) -> None:
         guild_id = message.guild.id if message.guild else 0
         try:
@@ -707,7 +707,7 @@ class SimCog(commands.Cog):
 
     @staticmethod
     async def _post_results(
-        message: discord.Message | discord.Interaction[SideQuestBot], reply: discord.Message, result: SimResult
+        message: discord.Message | discord.Interaction, reply: discord.Message, result: SimResult
     ) -> None:
         chunks = format_sim_results(result)
         files: list[discord.File] = []

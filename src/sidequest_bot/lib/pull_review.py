@@ -796,12 +796,22 @@ def _article_for(seconds_text: str) -> str:
     return "an" if seconds_text.startswith("8") else "a"
 
 
-def _primary_boss_unit(summary: PullSummary) -> int | None:
-    """The index of the primary boss unit: ``kind == "boss"`` with the largest ``max_hp``, or ``None``."""
-    bosses = [(i, unit) for i, unit in enumerate(summary.units) if unit.kind == "boss"]
-    if not bosses:
-        return None
-    return max(bosses, key=lambda pair: pair[1].max_hp or 0)[0]
+def _primary_boss_unit(summary: PullSummary, guide_boss: GuideBoss | None) -> int | None:
+    """The index of the boss with the most health, or ``None``.
+
+    Companion 0.16.0 and older flag the largest enemy in sight, even one that never fights: four druids with more
+    health than Bandalar watch his whole fight. So a boss that hurt the group comes before one that didn't, and the
+    guide's boss counts whatever it was flagged as.
+    """
+    guide_npc_id = guide_boss.npc_id if guide_boss is not None else None
+    bosses = [
+        i
+        for i, unit in enumerate(summary.units)
+        if unit.kind == "boss" or (guide_npc_id is not None and unit.npc_id == guide_npc_id)
+    ]
+    attackers = {row.source_npc_id for row in summary.damage_taken if row.source_npc_id is not None}
+    fought = [i for i in bosses if summary.units[i].npc_id in attackers]
+    return max(fought or bosses, key=lambda i: summary.units[i].max_hp or 0, default=None)
 
 
 def _folded_totals(summary: PullSummary) -> dict[int, dict[str, int]]:
@@ -1006,7 +1016,7 @@ def _low_hps_callouts(players: list[PlayerThroughput]) -> list[Callout]:
 
 def compute_analysis(summary: PullSummary, guide_boss: GuideBoss | None) -> PullAnalysis:
     """The bot's deterministic numbers for a pull: roles, kill targets, per-player DPS/HPS, and callouts."""
-    boss_unit = _primary_boss_unit(summary)
+    boss_unit = _primary_boss_unit(summary, guide_boss)
     boss_max_hp = summary.units[boss_unit].max_hp if boss_unit is not None else None
     folded = _folded_totals(summary)
     tanks = _detect_tanks(summary, folded)

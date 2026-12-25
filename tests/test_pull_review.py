@@ -1027,6 +1027,27 @@ class TestKillTargets:
         assert analysis.targets.seconds.reasonable == 150  # 90000 / 600
         assert analysis.targets.seconds.optimal == 86  # round(90000 / 1050)
 
+    @staticmethod
+    def _onlooker_pull(boss_kind: str) -> PullSummary:
+        """Bandalar's fight, watched by a druid with more health who never joins in."""
+        return _summary(
+            units=[
+                _unit("DPS1"),
+                _unit("Lady Starsong", kind="boss", npc_id=250083, max_hp=2_125_489),
+                _unit("Bandalar", kind=boss_kind, npc_id=249790, max_hp=1_505_108),
+            ],
+            damage_taken=[
+                {"unit": 0, "spell_id": 1, "spell": "Melee", "source_npc_id": 249790, "hits": 2, "amount": 900}
+            ],
+        )
+
+    def test_an_onlooker_with_more_health_is_not_the_boss(self) -> None:
+        assert compute_analysis(self._onlooker_pull("boss"), None).boss_max_hp == 1_505_108
+
+    def test_the_guides_boss_counts_even_when_only_an_onlooker_was_flagged(self) -> None:
+        guide_boss = GuideBoss(name="Bandalar", npc_id=249790)
+        assert compute_analysis(self._onlooker_pull("npc"), guide_boss).boss_max_hp == 1_505_108
+
     def test_targets_are_none_when_boss_max_hp_is_unknown(self) -> None:
         summary = _summary(units=[_unit("DPS1")])
         analysis = compute_analysis(summary, None)

@@ -78,7 +78,7 @@ COSMETIC_ROLE_TITLES: Final = frozenset(
         "Loremaster",
     }
 )
-"""Every title ``dispatch_weekly`` may return, without the ``Herald: `` prefix the bot adds to the role name."""
+"""Every title ``dispatch_weekly`` may return, without the ``Herald:`` prefix the bot adds to the role name."""
 ROLE_COLOR: Final = discord.Colour(0xD8AB5C)  # sidequest-guild.com's gold, matching lib/embeds.Colors.SITE_GOLD
 
 _RAID_NAMES: Final = frozenset(RAIDS)

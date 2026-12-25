@@ -483,7 +483,7 @@ class WeeklyIssue(BaseModel):
 
 
 class WeeklyReward(BaseModel):
-    """One cosmetic-role grant in ``POST .../weekly/dispatch``'s ``rewards`` (``title`` has no ``Herald: `` prefix)."""
+    """One cosmetic-role grant in ``POST .../weekly/dispatch``'s ``rewards`` (``title`` has no ``Herald:`` prefix)."""
 
     discord_id: str
     title: str

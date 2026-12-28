@@ -744,10 +744,12 @@ TANK_ABILITIES = frozenset(
         "Revenge",
         "Holy Shield",
         "Avenger's Shield",
+        "Seal of Fury",
+        "Templar's Bulwark",
         "Maul",
     }
 )
-"""Abilities only a tank keeps using: taunts, shield blocks and bear attacks."""
+"""Abilities only a tank keeps using: taunts, shield blocks, Forever's shield seal and bear attacks."""
 TANK_CLASSES = frozenset({None, "Warrior", "Paladin", "Druid", "Shaman"})
 MIN_TANK_ABILITY_USES = 3
 TANK_ABILITY_HIT_SHARE = 0.04

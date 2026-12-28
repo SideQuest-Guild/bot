@@ -927,6 +927,15 @@ class TestComputeAnalysisRoles:
             2,
         ]
 
+    def test_forevers_shield_seal_marks_a_paladin_off_tank(self) -> None:
+        """The guild's 4:04 Wild King wipe: hit 6 times, Seal of Fury 13 times and Holy Shield only twice."""
+
+        def tanks(casts: list[tuple[int, str, int]]) -> list[int]:
+            return self._tanks([6, 40, 3], uses=[0, 30, 0], classes=[1486, 1491, 1486], casts=casts)
+
+        assert tanks([(0, "Holy Shield", 2), (2, "Seal of Wisdom", 13)]) == [1]
+        assert tanks([(0, "Holy Shield", 2), (0, "Seal of Fury", 13)]) == [1, 0]
+
     def test_a_chased_healer_a_caster_and_one_stray_taunt_are_not_tanks(self) -> None:
         tanks = self._tanks([50, 25, 20, 5], uses=[9, 0, 0, 1], classes=[1491, 1486, 1482, 1491], healers={1})
         assert tanks == [0]
@@ -941,6 +950,7 @@ class TestComputeAnalysisRoles:
         uses: list[int] | None = None,
         classes: list[int] | None = None,
         healers: frozenset[int] | set[int] = frozenset(),
+        casts: list[tuple[int, str, int]] | None = None,
     ) -> list[int]:
         """Tanks for one player per entry; every hit is credited to an add, the way real uploads often do it."""
         summary = _summary(
@@ -964,7 +974,9 @@ class TestComputeAnalysisRoles:
                 for i in range(len(hits))
             ],
             player_casts=[
-                {"t": 0, "unit": i, "spell_id": 2, "spell": "Taunt"} for i, n in enumerate(uses or []) for _ in range(n)
+                {"t": 0, "unit": i, "spell_id": 2, "spell": spell}
+                for i, spell, n in [*((i, "Taunt", n) for i, n in enumerate(uses or [])), *(casts or [])]
+                for _ in range(n)
             ],
         )
         return compute_analysis(summary, None).tanks

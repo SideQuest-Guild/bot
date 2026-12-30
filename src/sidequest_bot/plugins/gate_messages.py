@@ -3,10 +3,8 @@
 Every 10 minutes (and once on ready) the bot keeps the hand-written Components V2 layout message in each channel of
 the site guild (``WEB_GUILD_ID``) in sync with the code below: it finds the bot's own layout message (the one
 carrying Discord's ``IS_COMPONENTS_V2`` flag whose first component is a media gallery), edits it in place only when its
-rendered text or buttons differ from what's wanted, or posts one if none exists yet. People talk in ``#guest-chat``,
-so once its layout is :data:`GUEST_KEEP_WITHIN` messages up it's posted again at the bottom. Editing never re-uploads the banner/crest images: Discord keeps a
-message's existing attachments unless told otherwise, and the new view's ``attachment://`` references point at the
-same filenames, so omitting ``attachments``/``files`` from the edit call is enough.
+rendered text or buttons differ from what's wanted, or posts one if none exists yet. People talk in ``#guest-chat``, so
+once :data:`GUEST_KEEP_WITHIN` messages follow its layout, the bot posts it again at the bottom and deletes the old one.
 
 ``#sign-the-ledger``'s layout carries a persistent **I'd rather not sign in** button for members who will never sign
 in on the site: it opens a modal for their character name and an optional note, then (once past a per-member
@@ -46,7 +44,7 @@ HISTORY_LIMIT = 50
 """How many of a channel's own recent messages are read back to find the layout message."""
 
 GUEST_KEEP_WITHIN = 15
-"""How many messages may follow ``#guest-chat``'s layout before it moves back down, so guests always find its buttons."""
+"""How many messages may follow ``#guest-chat``'s layout before it moves back down, so guests find its buttons."""
 
 LEDGER_CHANNEL_NAME = "sign-the-ledger"
 GUEST_CHANNEL_NAME = "guest-chat"

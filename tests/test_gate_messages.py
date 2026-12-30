@@ -101,6 +101,12 @@ class TestBuildGuestView:
         assert "linking Battle.net confirms you automatically within about 30 minutes" in text
         assert "an officer confirms you" in text
 
+    def test_guests_are_told_they_can_stay_and_how_to_join(self) -> None:
+        view = build_guest_view(*_server())
+        assert "Stay as long as you like" in _all_text(view)
+        join = next(b for b in _all_buttons(view) if b.label == "Join the guild")
+        assert join.custom_id == gate_messages.JOIN_CUSTOM_ID
+
     def test_drops_find_you_faster_phrase(self) -> None:
         guild, config = _server()
         text = _all_text(build_guest_view(guild, config))
@@ -315,6 +321,33 @@ class TestHandleReviewSubmit:
         assert kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
         assert kwargs["embed"].title == "Manual review request"
         assert "sent to the officers" in interaction.followup.send.await_args.args[0].lower()
+
+    @pytest.mark.parametrize(("joining", "posted"), [(True, 1), (False, 0)])
+    async def test_a_signed_in_guest_can_ask_to_join_but_not_to_skip_signing_in(
+        self, *, joining: bool, posted: int
+    ) -> None:
+        guild, config = _server()
+        member = _member(504, [guild.roles[0]])
+        channel = named(guild.channels, "officer-chat")
+        channel.send = AsyncMock()
+        api, configs = AsyncMock(), AsyncMock()
+        api.list_member_links.return_value = [
+            MemberLink(discord_id=504, battlenet_linked=False, roster_confirmed=False, signed_in=True)
+        ]
+        configs.get.return_value = config
+        cog = _make_cog(api=api, configs=configs, guild=guild)
+        interaction = _interaction(guild=guild, member=member)
+
+        await cog.handle_review_submit(interaction, "Axel Otl", None, joining=joining)
+
+        assert channel.send.await_count == posted
+        if joining:
+            kwargs = channel.send.await_args.kwargs
+            fields = {field.name: field.value for field in kwargs["embed"].fields}
+            assert kwargs["embed"].title == "Wants to join the guild"
+            assert (fields["Character"], fields["Status"]) == ("Axel Otl", "Invite them in game, then confirm.")
+            assert kwargs["view"].children[0].item.label == "Confirm in guild"
+            assert "invite you in game" in interaction.followup.send.await_args.args[0]
 
 
 class TestGateConfirmButton:

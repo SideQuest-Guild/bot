@@ -21,10 +21,9 @@ counts the event's voice minutes only from its channel.
 The panel's **PUG group** button (only usable once an officer sets ``GuildConfig.pug_role_id`` with ``/lfg
 pugrole``) spawns a ``pug-<kind>-<n>`` channel plus a temporary per-group role and an invite link whose Community
 Invites ``role_ids`` grant both the guild PUG role and the group role on join. Temporary roles mirror the shared
-role's guest channel access. A 60s sweep (``_pug_sweep``) lifts the guild PUG role once a joiner signs in or
-is confirmed, and kicks one who's held no live group's PUG role for 30 minutes — but only if every other role
-they hold is the guild PUG role, the gate role, or a group PUG role, so a joiner who picked up any other role is
-never kicked. Teardown deletes a PUG group's invite and role once the channel closes.
+role's guest channel access. Teardown deletes a PUG group's invite and role once the channel closes; the joiner keeps
+the guild PUG role and stays as a guest, and a later group's invite gives them its role too. A 60s sweep
+(``_pug_sweep``) lifts the guild PUG role once a joiner signs in or is confirmed.
 
 Pure logic (name allocation, slugs, presence accumulation, teardown timing, owner succession, card/recap text) is
 unit tested directly; Discord I/O is exercised only through the plugin's effects, not mocked by hand.
@@ -43,7 +42,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from importlib.resources import files
-from typing import TYPE_CHECKING, Any, Literal, Self, cast
+from typing import TYPE_CHECKING, Any, Self, cast
 from uuid import UUID
 
 import discord
@@ -139,8 +138,6 @@ MINUTES_PER_HOUR = 60
 
 PUG_PREFIX = "pug"
 PUG_SWEEP_INTERVAL_SECONDS = 60
-PUG_ORPHAN_KICK_SECONDS = 1800
-"""How long a PUG joiner may hold no live group's PUG role before being kicked for never signing the ledger."""
 PUG_INVITE_MAX_AGE_SECONDS = 86400
 PUG_ROLE_NAME_PREFIX = "PUG · "
 
@@ -479,39 +476,14 @@ def voice_status(kind: EventKind, name: str) -> str:
     return f"{KIND_EMOJI[kind]} {name}"
 
 
-def pug_sweep_decision(
-    *,
-    member_role_ids: set[int],
-    assignable_role_ids: set[int],
-    linked_role_id: int | None,
-    roster_role_id: int | None,
-    pug_role_id: int,
-    gate_role_id: int | None,
-    group_pug_role_ids: set[int],
-    orphaned_since: datetime | None,
-    now: datetime,
-) -> Literal["none", "strip", "kick"]:
-    """What to do, this tick, about one member holding the guild's PUG role.
+def pug_role_is_spent(
+    member_role_ids: set[int], *, linked_role_id: int | None, roster_role_id: int | None, pug_role_id: int
+) -> bool:
+    """Whether a member still holds the guild PUG role without needing it: signing in or being confirmed opens more.
 
-    ``"strip"``: they're confirmed (hold ``linked_role_id`` or ``roster_role_id``) — the guild-wide PUG role is no
-    longer needed, though any per-group PUG role is left alone so they stay in their group. ``"kick"``: they've held
-    no live group's PUG role (``group_pug_role_ids``) for at least :data:`PUG_ORPHAN_KICK_SECONDS` since
-    ``orphaned_since``, AND every assignable role they hold besides ``@everyone`` is the guild PUG role, the gate
-    role, or a group PUG role — anyone holding any other role is never kicked. ``"none"`` otherwise, including while
-    still within a live group or not yet past the orphan window (the caller starts/clears ``orphaned_since``).
+    Any per-group PUG role is left alone, so they stay in their group.
     """
-    if (linked_role_id is not None and linked_role_id in member_role_ids) or (
-        roster_role_id is not None and roster_role_id in member_role_ids
-    ):
-        return "strip" if pug_role_id in member_role_ids else "none"
-    if member_role_ids & group_pug_role_ids:
-        return "none"
-    if orphaned_since is None or (now - orphaned_since).total_seconds() < PUG_ORPHAN_KICK_SECONDS:
-        return "none"
-    allowed = {pug_role_id, gate_role_id} | group_pug_role_ids
-    if assignable_role_ids - allowed:
-        return "none"
-    return "kick"
+    return pug_role_id in member_role_ids and not member_role_ids.isdisjoint({linked_role_id, roster_role_id})
 
 
 def cap_pips(member_count: int, cap: int | None) -> str:
@@ -1286,9 +1258,6 @@ class GroupFinderCog(commands.Cog):
         self._card_debounce: dict[UUID, asyncio.Task[None]] = {}
         self._spawn_lock = asyncio.Lock()
         """Held from the limit checks through registering the new group, so two clicks can't share a name or limit."""
-        self._pug_orphan_since: dict[int, datetime] = {}
-        """Per-member clock for :func:`pug_sweep_decision`'s ``orphaned_since``. Reset by a restart (documented)."""
-        self._pug_kick_forbidden_warned: set[int] = set()
         self._listen_in_forbidden_warned: set[int] = set()
         """Channel ids a Speak grant has already failed for and been logged, so it's not logged again every join."""
         self._softres_not_site_guild_ids: dict[int, datetime] = {}
@@ -2668,10 +2637,8 @@ class GroupFinderCog(commands.Cog):
 
     @tasks.loop(seconds=PUG_SWEEP_INTERVAL_SECONDS)
     async def _pug_sweep(self) -> None:
-        now = datetime.now(UTC)
         for guild in list(self.bot.guilds):
-            # Recover live groups first, so a restart never mistakes a PUG joiner in a live group for an orphan; a
-            # failed recovery leaves the guild unrecovered, and the sweep waits for the next tick.
+            # Recover live groups first: their roles are synced below. A failed recovery waits for the next tick.
             await self._ensure_recovered(guild)
             if guild.id not in self._recovered_guild_ids:
                 continue
@@ -2686,15 +2653,21 @@ class GroupFinderCog(commands.Cog):
             role = guild.get_role(config.pug_role_id)
             if role is None:
                 continue
-            group_pug_role_ids = self.pug_group_role_ids(guild.id)
-            for role_id in group_pug_role_ids:
+            for role_id in self.pug_group_role_ids(guild.id):
                 if (temporary := guild.get_role(role_id)) is not None:
                     try:
                         await _sync_pug_access(guild, role, temporary)
                     except discord.HTTPException:
                         logger.warning("Failed to sync PUG access for role %s", role_id, exc_info=True)
             for member in list(role.members):
-                await self._sweep_pug_member(guild, member, config, group_pug_role_ids, now)
+                if pug_role_is_spent(
+                    {held.id for held in member.roles},
+                    linked_role_id=config.linked_role_id,
+                    roster_role_id=config.roster_role_id,
+                    pug_role_id=role.id,
+                ):
+                    with contextlib.suppress(discord.HTTPException):
+                        await member.remove_roles(role, reason="LFG: confirmed, PUG role no longer needed")
 
     @_pug_sweep.before_loop
     async def _before_pug_sweep(self) -> None:
@@ -2838,53 +2811,6 @@ class GroupFinderCog(commands.Cog):
             )
         except discord.HTTPException:
             logger.warning("Failed to post softres group message in channel %s", channel.id, exc_info=True)
-
-    async def _sweep_pug_member(
-        self,
-        guild: discord.Guild,
-        member: discord.Member,
-        config: GuildConfigSchema,
-        group_pug_role_ids: set[int],
-        now: datetime,
-    ) -> None:
-        member_role_ids = {role.id for role in member.roles}
-        decision = pug_sweep_decision(
-            member_role_ids=member_role_ids,
-            assignable_role_ids={role.id for role in member.roles if role.is_assignable()},
-            linked_role_id=config.linked_role_id,
-            roster_role_id=config.roster_role_id,
-            pug_role_id=cast("int", config.pug_role_id),
-            gate_role_id=config.gate_role_id,
-            group_pug_role_ids=group_pug_role_ids,
-            orphaned_since=self._pug_orphan_since.get(member.id),
-            now=now,
-        )
-        if member_role_ids & group_pug_role_ids or (
-            (config.linked_role_id is not None and config.linked_role_id in member_role_ids)
-            or (config.roster_role_id is not None and config.roster_role_id in member_role_ids)
-        ):
-            self._pug_orphan_since.pop(member.id, None)
-        else:
-            self._pug_orphan_since.setdefault(member.id, now)
-        if decision == "strip":
-            pug_role = guild.get_role(cast("int", config.pug_role_id))
-            if pug_role is not None:
-                with contextlib.suppress(discord.HTTPException):
-                    await member.remove_roles(pug_role, reason="LFG: confirmed, PUG role no longer needed")
-        elif decision == "kick":
-            try:
-                await member.kick(reason="LFG: PUG group ended without signing the ledger")
-            except discord.Forbidden:
-                if member.id not in self._pug_kick_forbidden_warned:
-                    logger.warning(
-                        "Missing permission to kick %s for an ended PUG group in guild %s", member.id, guild.id
-                    )
-                    self._pug_kick_forbidden_warned.add(member.id)
-                return
-            except discord.HTTPException:
-                logger.warning("Failed to kick PUG joiner %s in guild %s", member.id, guild.id, exc_info=True)
-                return
-            self._pug_orphan_since.pop(member.id, None)
 
     # --- /lfg settings -----------------------------------------------------------------------------------------
 

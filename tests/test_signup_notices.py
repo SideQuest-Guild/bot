@@ -149,6 +149,61 @@ class TestBuildNoticeView:
         approve = next(item for item in view.children if getattr(item, "custom_id", None) == build_custom_id(1))
         assert approve.item.disabled is True
 
+    def test_a_guest_can_still_be_approved_later(self) -> None:
+        view = build_notice_view(1, "https://sidequest-guild.com/officers/", guest=True)
+        assert [(item.item.label, item.item.disabled) for item in view.children[:2]] == [
+            ("Approve", False),
+            ("Keep as guest", True),
+        ]
+
+    def test_an_approved_member_is_no_guest(self) -> None:
+        view = build_notice_view(1, "https://sidequest-guild.com/officers/", approved=True)
+        assert len(view.children) == 2  # Approve and More info
+
+
+def _posted(view: discord.ui.View) -> SimpleNamespace:
+    """A message as Discord returns it, carrying ``view``'s buttons."""
+    return SimpleNamespace(components=[discord.ActionRow(row) for row in view.to_components()])
+
+
+class TestOpenNoticeMemberId:
+    def test_finds_only_open_notices_without_the_guest_button(self) -> None:
+        link = "https://sidequest-guild.com/officers/"
+        old = build_notice_view(7, link)
+        old.remove_item(old.children[1])
+        assert signup_notices.open_notice_member_id(_posted(old)) == 7
+        assert signup_notices.open_notice_member_id(_posted(build_notice_view(7, link))) is None
+        assert signup_notices.open_notice_member_id(_posted(build_notice_view(7, link, guest=True))) is None
+        assert signup_notices.open_notice_member_id(_posted(build_notice_view(7, link, approved=True))) is None
+        assert signup_notices.open_notice_member_id(SimpleNamespace(components=[])) is None
+
+
+class TestGuestCallback:
+    @staticmethod
+    async def _click(role_id: int) -> Mock:
+        clicker = Mock(spec=discord.Member)
+        clicker.mention = "<@9001>"
+        clicker.roles = [SimpleNamespace(id=role_id)]
+        interaction = Mock(user=clicker, message=Mock(embeds=[build_notice_embed(_candidate())]))
+        interaction.response.edit_message = AsyncMock()
+        interaction.response.send_message = AsyncMock()
+        settings = SimpleNamespace(OFFICER_ROLE_IDS=[10], BASE_URL="https://example.test")
+        with patch.object(signup_notices, "_web_settings", return_value=settings):
+            await signup_notices.SignupGuestButton(77).callback(interaction)
+        return interaction
+
+    async def test_an_officer_settles_the_notice_and_approve_stays(self) -> None:
+        interaction = await self._click(10)
+        kwargs = interaction.response.edit_message.await_args.kwargs
+        status = next(f.value for f in kwargs["embed"].fields if f.name == STATUS_FIELD_NAME)
+        assert status == "Staying as a guest, says <@9001>. Approve them if they join the guild."
+        assert [item.item.disabled for item in kwargs["view"].children[:2]] == [False, True]
+
+    async def test_anyone_else_changes_nothing(self) -> None:
+        interaction = await self._click(99)
+        interaction.response.edit_message.assert_not_called()
+        interaction.response.send_message.assert_awaited_once()
+
 
 class TestApproveCallback:
     async def test_confirms_the_notice_member_not_the_clicker(self) -> None:

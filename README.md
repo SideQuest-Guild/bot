@@ -37,6 +37,10 @@ lives there.
 - **The gate.** `#sign-the-ledger` and `#guest-chat` explain how to get in and link to the site. Someone who'll
   never sign in can press **I'd rather not sign in** in `#sign-the-ledger`, give their character name, and a
   request lands in `#officer-chat` with a **Confirm in guild** button for an officer.
+- **Guests can stay.** PUG players and friends who aren't in the guild keep `#guest-chat` for as long as they like.
+  Each new sign-in is posted for officers with **Approve** and **Keep as guest**; a guest's **Approve** button keeps
+  working for later. When a guest wants in, they press **Join the guild** in `#guest-chat` and give their character:
+  officers get the request in `#officer-chat`, invite them in game, then press **Confirm in guild**.
 - **A welcome DM** when you first sign in, and a pinned **Start here** button in `#guest-chat` that shows it again.
 - **Levels.** XP comes from four places:
   - **Chat:** 15 to 25 XP per message, at most once a minute.
@@ -145,9 +149,8 @@ lives there.
   channel and gives you an invite link for players outside the guild. Guests can chat in `#guest-chat`, read Class
   Halls and Dungeons and Raids, and start or reply to threads in `#pull-reviews`. They can see who's in The Tavern
   but can't join it or see `#roles`. Each group's temporary role follows the shared PUG role's settings for those
-  channels. Thirty minutes after the group ends, the bot removes guests from the server, unless
-  they signed the ledger or a Quest Master confirmed them. Each PUG group has its own temporary role, deleted when the
-  group ends. Hosting earns badges: **Open Road** for the first PUG group that keeps an outside player and a guild
+  channels. Each PUG group has its own temporary role, deleted when the group ends. Its players stay in the server as
+  guests, and the next group's invite link lets them into that one too. Hosting earns badges: **Open Road** for the first PUG group that keeps an outside player and a guild
   member together for ten minutes, **Crossroads Host** for ten of those, and **Caravan Master** for twenty-five.
   A raid leader can also open one from a soft reserve sheet on the website (**Start Discord group**): within about
   ten seconds the bot opens a `pug-raid` group owned by them, posts the sheet link in its chat, and hands the invite
@@ -312,7 +315,7 @@ In the Developer Portal, turn on the **Server Members** and **Message Content** 
 Channels**, **Send Messages in Threads** and **Create Posts**. Group voice needs **Manage Channels** (create and
 delete voice channels, rename them, change their user limit), **Manage Roles** (lock/unlock overwrites) and **Read
 Message History** (transcripts); it also needs **Mention Everyone** if a kind's opt-in ping role isn't itself
-mentionable. PUG groups also need **Create Invite**, and **Kick Members** to remove outside players afterwards; the
+mentionable. PUG groups also need **Create Invite**; the
 PUG role must sit below the bot's top role. The AI helper also needs **Manage Roles** and **Manage Channels** to carry
 out approved plans.
 

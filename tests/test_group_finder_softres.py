@@ -240,8 +240,6 @@ def _make_cog(*, api: SideQuestAPI, guild: MagicMock, config: SimpleNamespace) -
     cog._recovered_guild_ids = set()
     cog._card_debounce = {}
     cog._spawn_lock = asyncio.Lock()
-    cog._pug_orphan_since = {}
-    cog._pug_kick_forbidden_warned = set()
     cog._softres_not_site_guild_ids = {}
     cog._softres_inflight = set()
     cog._softres_handled = {}

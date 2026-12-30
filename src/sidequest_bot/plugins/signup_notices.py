@@ -1,4 +1,4 @@
-"""New-signup officer notices: an embed with Approve / More info buttons posted for every first-time sign-in.
+"""New-signup officer notices: an embed with Approve / Keep as guest / More info buttons for every first sign-in.
 
 Every 60 s, for each guild with ``signup_notice_channel_id`` configured: pull members with no notice posted yet
 (``GET /api/guilds/{guild_id}/signup-notices``), post one embed per member with a persistent **Approve** button
@@ -10,6 +10,8 @@ automatically from the roster) and edits their message to say so, so officers re
 stale "Guest" notice for someone already on the roster. Clicking Approve re-checks the clicker holds a
 ``WEB_OFFICER_ROLE_IDS`` role, then confirms the notice's member (by site member id) through the same roster-
 confirmation the GM console uses, with the clicker's Discord id as the acting officer, and edits the message in place.
+**Keep as guest** (``sq:sn:guest:<member_id>``) only settles the notice: it says so and who decided. Approve stays, for
+when they join the guild.
 """
 
 import logging
@@ -38,6 +40,9 @@ logger = logging.getLogger(__name__)
 POLL_INTERVAL_SECONDS = 60
 
 CUSTOM_ID_RE: Final = re.compile(r"^sq:sn:approve:(?P<member_id>\d+)$")
+GUEST_CUSTOM_ID_RE: Final = re.compile(r"^sq:sn:guest:(?P<member_id>\d+)$")
+OPEN_NOTICE_HISTORY = 100
+"""How many of the channel's latest messages are checked at startup for open notices without **Keep as guest**."""
 
 STATUS_FIELD_NAME = "Status"
 CHARACTERS_FIELD_NAME = "Characters"
@@ -55,6 +60,11 @@ def _web_settings() -> WebSettings:
 def build_custom_id(member_id: int) -> str:
     """The ``custom_id`` for one member's Approve button."""
     return f"sq:sn:approve:{member_id}"
+
+
+def build_guest_custom_id(member_id: int) -> str:
+    """The ``custom_id`` for one member's Keep as guest button."""
+    return f"sq:sn:guest:{member_id}"
 
 
 def parse_custom_id(custom_id: str) -> int | None:
@@ -131,10 +141,33 @@ def apply_approval_status(embed: discord.Embed, status_text: str, characters: li
     return embed
 
 
-def build_notice_view(member_id: int, more_info_link: str, *, approved: bool = False) -> discord.ui.View:
-    """Approve (disabled once ``approved``) plus a link button to the member's detail on the Officers page."""
+def open_notice_member_id(message: discord.Message) -> int | None:
+    """The member of a notice posted before **Keep as guest** existed and still waiting on an officer, else ``None``."""
+    buttons = {
+        child.custom_id: child
+        for row in message.components
+        if isinstance(row, discord.ActionRow)
+        for child in row.children
+        if isinstance(child, discord.Button) and child.custom_id is not None
+    }
+    for custom_id, button in buttons.items():
+        member_id = parse_custom_id(custom_id)
+        if member_id is not None and not button.disabled and build_guest_custom_id(member_id) not in buttons:
+            return member_id
+    return None
+
+
+def build_notice_view(
+    member_id: int, more_info_link: str, *, approved: bool = False, guest: bool = False
+) -> discord.ui.View:
+    """Approve and Keep as guest, plus a link button to the member's detail on the Officers page.
+
+    Once ``approved``, Approve is disabled and there's no guest to keep. Once kept as a ``guest``, only that is done.
+    """
     view = discord.ui.View(timeout=None)
     view.add_item(SignupApproveButton(member_id, disabled=approved))
+    if not approved:
+        view.add_item(SignupGuestButton(member_id, disabled=guest))
     view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="More info", url=more_info_link))
     return view
 
@@ -218,6 +251,7 @@ class SignupNoticesCog(commands.Cog):
     def __init__(self, bot: SideQuestBot) -> None:
         self.bot = bot
         self._not_site_guild_ids: set[int] = set()
+        self._refreshed_channel_ids: set[int] = set()
         self._poll_loop.start()
 
     async def cog_unload(self) -> None:
@@ -249,11 +283,28 @@ class SignupNoticesCog(commands.Cog):
         channel = guild.get_channel(config.signup_notice_channel_id)
         if not isinstance(channel, discord.TextChannel):
             return
+        if channel.id not in self._refreshed_channel_ids:
+            await self._add_guest_buttons(channel)
         page = await self.bot.api.list_signup_notices(guild.id)
         for candidate in page.pending:
             await self._post_notice(guild, channel, candidate)
         for resolution in page.resolved:
             await self._resolve_notice(guild, channel, resolution)
+
+    async def _add_guest_buttons(self, channel: discord.TextChannel) -> None:
+        """Give open notices from before **Keep as guest** the button. Once per start."""
+        me = self.bot.user
+        try:
+            async for message in channel.history(limit=OPEN_NOTICE_HISTORY):
+                if me is None or message.author.id != me.id or (member_id := open_notice_member_id(message)) is None:
+                    continue
+                await message.edit(
+                    view=build_notice_view(member_id, more_info_url(_web_settings().BASE_URL, member_id))
+                )
+        except discord.HTTPException:
+            logger.warning("Failed to update open signup notices in channel %s", channel.id, exc_info=True)
+            return
+        self._refreshed_channel_ids.add(channel.id)
 
     async def _post_notice(
         self, guild: discord.Guild, channel: discord.TextChannel, candidate: SignupNoticeCandidate
@@ -331,6 +382,6 @@ class SignupNoticesCog(commands.Cog):
 
 
 async def setup(bot: SideQuestBot) -> None:
-    """Register the persistent button handler and the cog."""
-    bot.add_dynamic_items(SignupApproveButton)
+    """Register the persistent button handlers and the cog."""
+    bot.add_dynamic_items(SignupApproveButton, SignupGuestButton)
     await bot.add_cog(SignupNoticesCog(bot))

@@ -12,7 +12,8 @@ same filenames, so omitting ``attachments``/``files`` from the edit call is enou
 in on the site: it opens a modal for their character name and an optional note, then (once past a per-member
 10-minute cooldown, and unless they're already confirmed) posts a request to ``#officer-chat`` with a **Confirm in
 guild** button that calls :meth:`~sidequest_bot.plugins.link_roles.LinkRolesCog.confirm_discord_member`, the same
-path the **Confirm in guild** context-menu command uses.
+path the **Confirm in guild** context-menu command uses. ``#guest-chat``'s **Join the guild** button sends the same
+request for a guest, signed in or not, who wants an in-game invite.
 """
 
 import logging
@@ -63,12 +64,15 @@ EVENTS_URL = "https://sidequest-guild.com/events/"
 
 REVIEW_CUSTOM_ID: Final = "sq:gate:review"
 REVIEW_CUSTOM_ID_RE: Final = re.compile(r"^sq:gate:review$")
+JOIN_CUSTOM_ID: Final = "sq:gate:join"
+JOIN_CUSTOM_ID_RE: Final = re.compile(r"^sq:gate:join$")
 CONFIRM_CUSTOM_ID_RE: Final = re.compile(r"^sq:gate:confirm:(?P<discord_id>\d+)$")
 
 REVIEW_COOLDOWN_SECONDS = 600
 
 STATUS_FIELD_NAME = "Status"
 PENDING_STATUS_TEXT = "Awaiting an officer to confirm in guild."
+JOINING_STATUS_TEXT = "Invite them in game, then confirm."
 LEFT_SERVER_STATUS_TEXT = "They left the server before being confirmed."
 
 
@@ -195,8 +199,8 @@ def build_guest_view(guild: discord.Guild, config: GuildConfigSchema) -> discord
     container = discord.ui.Container(accent_colour=Colors.SITE_GOLD)
     container.add_item(
         discord.ui.Section(
-            "## You've signed the ledger\nWelcome in. The Guest Hall is for travellers who have signed in but "
-            "haven't been matched to the in-game guild yet. Pull up a chair by the fire.",
+            "## Welcome to the Guest Hall\nThis is for friends, PUG players and anyone who isn't in the in-game "
+            "guild. Stay as long as you like, and pull up a chair by the fire.",
             accessory=discord.ui.Thumbnail(f"attachment://{CREST_IMAGE}", description="The SideQuest crest"),
         )
     )
@@ -204,14 +208,15 @@ def build_guest_view(guild: discord.Guild, config: GuildConfigSchema) -> discord
     container.add_item(
         discord.ui.TextDisplay(
             "### Joining the guild\n"
-            f"**1.** In World of Warcraft: Forever, ask a {quest_master_mention} or {quest_guide_mention} for a "
-            "guild invite.\n"
+            f"**1.** Press **Join the guild** and tell us your character. A {quest_master_mention} or "
+            f"{quest_guide_mention} invites you in game.\n"
             "**2.** Once you're on the roster, linking Battle.net confirms you automatically within about 30 "
             f"minutes — or an officer confirms you. You get {roster_mention} and the rest of the guild opens "
             "within a minute.\n"
             "**3.** Link Battle.net on your account page."
         )
     )
+    container.add_item(discord.ui.ActionRow(_in_layout(GateJoinButton())))
     container.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
     container.add_item(
         discord.ui.TextDisplay(
@@ -284,11 +289,19 @@ def _embed_field(embed: discord.Embed, name: str) -> str | None:
     return None
 
 
-def build_review_embed(member: discord.Member, character_name: str, note: str | None) -> discord.Embed:
-    """The officer-chat embed for one manual review request: who, when, their character, and any note."""
-    embed = make_embed(
-        "Manual review request", f"{user_line(member)} chose not to sign in on the site.", color=Colors.GOLD
+def build_review_embed(
+    member: discord.Member, character_name: str, note: str | None, *, joining: bool = False
+) -> discord.Embed:
+    """The officer-chat embed for one request: who, when, their character, and any note.
+
+    ``joining`` is a guest asking for an in-game invite, instead of someone at the gate who won't sign in.
+    """
+    title, about = (
+        ("Wants to join the guild", "is a guest and would like an invite.")
+        if joining
+        else ("Manual review request", "chose not to sign in on the site.")
     )
+    embed = make_embed(title, f"{user_line(member)} {about}", color=Colors.GOLD)
     embed.add_field(name="Discord username", value=f"@{member.name}", inline=True)
     embed.add_field(name="Account created", value=discord.utils.format_dt(member.created_at, style="R"), inline=True)
     if member.joined_at is not None:
@@ -327,12 +340,13 @@ def build_review_request_view(discord_id: int, character_name: str, *, disabled:
 # --- Persistent components --------------------------------------------------------------------------------------
 
 
-class GateReviewModal(discord.ui.Modal, title="I'd rather not sign in"):
+class GateReviewModal(discord.ui.Modal):
     """Character name (required) and an optional note, posted to officer-chat on submit."""
 
-    def __init__(self, cog: GateMessagesCog) -> None:
-        super().__init__()
+    def __init__(self, cog: GateMessagesCog, *, joining: bool = False) -> None:
+        super().__init__(title="Join the guild" if joining else "I'd rather not sign in")
         self.cog = cog
+        self.joining = joining
         self.character_input = discord.ui.TextInput(max_length=32, placeholder="Nox Zul")
         self.note_input = discord.ui.TextInput(style=discord.TextStyle.paragraph, max_length=300, required=False)
         self.add_item(discord.ui.Label(text="Character name", component=self.character_input))
@@ -341,7 +355,9 @@ class GateReviewModal(discord.ui.Modal, title="I'd rather not sign in"):
     async def on_submit(self, interaction: discord.Interaction[SideQuestBot]) -> None:
         """Defer, then hand off to the cog, which does the cooldown/already-confirmed checks and posts the request."""
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await self.cog.handle_review_submit(interaction, self.character_input.value, self.note_input.value or None)
+        await self.cog.handle_review_submit(
+            interaction, self.character_input.value, self.note_input.value or None, joining=self.joining
+        )
 
 
 class GateReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=REVIEW_CUSTOM_ID_RE):
@@ -367,6 +383,29 @@ class GateReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=REVIE
         if not isinstance(cog, GateMessagesCog):
             return
         await interaction.response.send_modal(GateReviewModal(cog))
+
+
+class GateJoinButton(discord.ui.DynamicItem[discord.ui.Button], template=JOIN_CUSTOM_ID_RE):
+    """Persistent **Join the guild** button for guests; carries no state, so it survives restarts untouched."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            discord.ui.Button(style=discord.ButtonStyle.success, label="Join the guild", custom_id=JOIN_CUSTOM_ID)
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls, _interaction: discord.Interaction[Any], _item: discord.ui.Item[Any], _match: re.Match[str], /
+    ) -> Self:
+        """Rebuild after a restart; there's nothing to recover, the button is stateless."""
+        return cls()
+
+    async def callback(self, interaction: discord.Interaction[SideQuestBot]) -> None:
+        """Open the character form for the clicker."""
+        cog = interaction.client.get_cog("GateMessagesCog")
+        if not isinstance(cog, GateMessagesCog):
+            return
+        await interaction.response.send_modal(GateReviewModal(cog, joining=True))
 
 
 class GateConfirmButton(discord.ui.DynamicItem[discord.ui.Button], template=CONFIRM_CUSTOM_ID_RE):
@@ -549,9 +588,17 @@ class GateMessagesCog(commands.Cog):
     # --- Manual review request ---------------------------------------------------------------------------------
 
     async def handle_review_submit(
-        self, interaction: discord.Interaction[SideQuestBot], character_name: str, note: str | None
+        self,
+        interaction: discord.Interaction[SideQuestBot],
+        character_name: str,
+        note: str | None,
+        *,
+        joining: bool = False,
     ) -> None:
-        """Check the clicker isn't already in, isn't on cooldown, then post the request to officer-chat."""
+        """Check the clicker isn't already in, isn't on cooldown, then post the request to officer-chat.
+
+        A guest who's ``joining`` has usually signed in already; only being confirmed stops them.
+        """
         guild = interaction.guild
         member = interaction.user
         if guild is None or not isinstance(member, discord.Member):
@@ -561,7 +608,7 @@ class GateMessagesCog(commands.Cog):
             await interaction.followup.send("You're already confirmed in the guild.", ephemeral=True)
             return
         link = await self._member_link(guild.id, member.id)
-        if link is not None and (link.roster_confirmed or link.signed_in):
+        if link is not None and (link.roster_confirmed or (link.signed_in and not joining)):
             await interaction.followup.send("You're already signed in or confirmed.", ephemeral=True)
             return
         now = time.monotonic()
@@ -576,7 +623,7 @@ class GateMessagesCog(commands.Cog):
             logger.warning("No #%s channel in guild %s; can't post a review request", OFFICER_CHANNEL_NAME, guild.id)
             await interaction.followup.send("Couldn't reach the officers' channel; try again later.", ephemeral=True)
             return
-        embed = build_review_embed(member, character_name, note)
+        embed = build_review_embed(member, character_name, note, joining=joining)
         view = build_review_request_view(member.id, character_name)
         try:
             await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
@@ -586,7 +633,10 @@ class GateMessagesCog(commands.Cog):
             return
         self._review_cooldowns[member.id] = now
         await interaction.followup.send(
-            "Sent to the officers; you'll get the guild channels as soon as one confirms you.", ephemeral=True
+            "Sent to the officers. One of them will invite you in game, then open the guild channels."
+            if joining
+            else "Sent to the officers; you'll get the guild channels as soon as one confirms you.",
+            ephemeral=True,
         )
 
     async def _member_link(self, guild_id: int, discord_id: int) -> MemberLink | None:
@@ -600,5 +650,5 @@ class GateMessagesCog(commands.Cog):
 
 async def setup(bot: SideQuestBot) -> None:
     """Register the persistent button/modal handlers and the cog."""
-    bot.add_dynamic_items(GateReviewButton, GateConfirmButton)
+    bot.add_dynamic_items(GateReviewButton, GateJoinButton, GateConfirmButton)
     await bot.add_cog(GateMessagesCog(bot))

@@ -82,13 +82,14 @@ def build_guest_welcome_embed(member: discord.Member, recruiting: Recruiting | N
     ``recruiting`` adds a "We're looking for" field when officers have wanted roles/classes set.
     """
     description = (
-        f"Hey {member.display_name}, welcome! You're in as a guest for now. Link Battle.net with a character "
-        f"already in the guild and you're confirmed automatically; otherwise an officer will confirm you soon."
+        f"Hey {member.display_name}, welcome! You're in as a guest, and you can stay as long as you like. "
+        f"Want to join the guild? Press **Join the guild** in #guest-chat. Already in it? Link Battle.net and you're "
+        f"confirmed automatically, or an officer will confirm you soon."
         f"\n\n"
         f"Head to {_class_chooser_mention(member.guild)} to pick a class role, and keep an eye on "
         f"{EVENTS_URL} for upcoming raids and events."
     )
-    embed = make_embed("Welcome to the guild!", description, color=Colors.GOLD)
+    embed = make_embed("Welcome to SideQuest!", description, color=Colors.GOLD)
     field_text = _recruiting_field_text(recruiting) if recruiting is not None else None
     if field_text:
         embed.add_field(name="We're looking for", value=field_text, inline=False)

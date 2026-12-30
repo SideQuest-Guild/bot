@@ -309,6 +309,7 @@ def build_review_embed(
     embed.add_field(name="Character", value=truncate(character_name, 256), inline=False)
     if note:
         embed.add_field(name="Note", value=truncate(note), inline=False)
+    embed.add_field(name=STATUS_FIELD_NAME, value=JOINING_STATUS_TEXT if joining else PENDING_STATUS_TEXT, inline=False)
     return embed
 
 

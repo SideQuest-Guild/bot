@@ -271,6 +271,7 @@ class SignupGuestButton(discord.ui.DynamicItem[discord.ui.Button], template=GUES
             message.embeds[0], f"Staying as a guest, says {clicker.mention}. Approve them if they join the guild."
         )
         view = build_notice_view(self.member_id, more_info_url(_web_settings().BASE_URL, self.member_id), guest=True)
+        await interaction.response.edit_message(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
 class SignupNoticesCog(commands.Cog):

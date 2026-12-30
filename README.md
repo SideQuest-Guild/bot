@@ -148,8 +148,8 @@ lives there.
 - **PUG groups.** The **PUG group** button in `#lfg` asks what kind of group, then opens a `pug-raid-1` style voice
   channel and gives you an invite link for players outside the guild. Guests can chat in `#guest-chat`, read Class
   Halls and Dungeons and Raids, and start or reply to threads in `#pull-reviews`. They can see who's in The Tavern and
-  Goldshire Basement but can't join. Anyone who signed the ledger gets the same. The text channels follow the shared
-  PUG role's settings, checked every minute; members keep everything their own roles give them. Each PUG group has its
+  Goldshire Basement but can't join. Each group's temporary role follows the shared PUG role's settings for the text
+  channels, checked every minute. Each PUG group has its
   own temporary role, deleted when the group ends. Its players stay in the server as guests, and the next group's
   invite link lets them into that one too. Hosting earns badges: **Open Road** for the first PUG group that keeps an
   outside player and a guild member together for ten minutes, **Crossroads Host** for ten of those, and **Caravan

@@ -238,6 +238,41 @@ class SignupApproveButton(discord.ui.DynamicItem[discord.ui.Button], template=CU
             logger.warning("Failed to ack signup notice for member %s", self.member_id, exc_info=True)
 
 
+class SignupGuestButton(discord.ui.DynamicItem[discord.ui.Button], template=GUEST_CUSTOM_ID_RE):
+    """Persistent Keep as guest button. A guest already has their access, so this only settles the notice."""
+
+    def __init__(self, member_id: int, *, disabled: bool = False) -> None:
+        super().__init__(
+            discord.ui.Button(
+                style=discord.ButtonStyle.secondary,
+                label="Keep as guest",
+                custom_id=build_guest_custom_id(member_id),
+                disabled=disabled,
+            )
+        )
+        self.member_id = member_id
+
+    @classmethod
+    async def from_custom_id(
+        cls, _interaction: discord.Interaction[Any], item: discord.ui.Item[Any], match: re.Match[str], /
+    ) -> Self:
+        """Rebuild from a dispatched component after a restart."""
+        return cls(int(match["member_id"]), disabled=getattr(item, "disabled", False))
+
+    async def callback(self, interaction: discord.Interaction[SideQuestBot]) -> None:
+        """Re-check the clicker is an officer, then mark the notice in place."""
+        clicker, message = interaction.user, interaction.message
+        if not isinstance(clicker, discord.Member) or message is None or not message.embeds:
+            return
+        if not holds_any_role({role.id for role in clicker.roles}, _web_settings().OFFICER_ROLE_IDS):
+            await interaction.response.send_message("Only officers can do that.", ephemeral=True)
+            return
+        embed = apply_approval_status(
+            message.embeds[0], f"Staying as a guest, says {clicker.mention}. Approve them if they join the guild."
+        )
+        view = build_notice_view(self.member_id, more_info_url(_web_settings().BASE_URL, self.member_id), guest=True)
+
+
 class SignupNoticesCog(commands.Cog):
     """Periodic signup-notice poll plus the ``/signups channel`` admin command."""
 

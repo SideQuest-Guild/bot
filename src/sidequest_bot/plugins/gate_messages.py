@@ -2,9 +2,9 @@
 
 Every 10 minutes (and once on ready) the bot keeps the hand-written Components V2 layout message in each channel of
 the site guild (``WEB_GUILD_ID``) in sync with the code below: it finds the bot's own layout message (the one
-carrying Discord's ``IS_COMPONENTS_V2`` flag whose first component is a media gallery; in ``#guest-chat`` it's
-pinned), edits it in place only when its rendered text or buttons differ from what's wanted, or posts (and, for
-``#guest-chat``, pins) one if none exists yet. Editing never re-uploads the banner/crest images: Discord keeps a
+carrying Discord's ``IS_COMPONENTS_V2`` flag whose first component is a media gallery), edits it in place only when its
+rendered text or buttons differ from what's wanted, or posts one if none exists yet. People talk in ``#guest-chat``,
+so once its layout is :data:`GUEST_KEEP_WITHIN` messages up it's posted again at the bottom. Editing never re-uploads the banner/crest images: Discord keeps a
 message's existing attachments unless told otherwise, and the new view's ``attachment://`` references point at the
 same filenames, so omitting ``attachments``/``files`` from the edit call is enough.
 
@@ -44,6 +44,9 @@ logger = logging.getLogger(__name__)
 SYNC_INTERVAL_SECONDS = 600
 HISTORY_LIMIT = 50
 """How many of a channel's own recent messages are read back to find the layout message."""
+
+GUEST_KEEP_WITHIN = 15
+"""How many messages may follow ``#guest-chat``'s layout before it moves back down, so guests always find its buttons."""
 
 LEDGER_CHANNEL_NAME = "sign-the-ledger"
 GUEST_CHANNEL_NAME = "guest-chat"
@@ -515,7 +518,6 @@ class GateMessagesCog(commands.Cog):
                 ),
                 _gate_file(CREST_IMAGE, description="The SideQuest crest"),
             ],
-            pin=False,
         )
         await self._sync_channel(
             guild,
@@ -529,23 +531,30 @@ class GateMessagesCog(commands.Cog):
                 ),
                 _gate_file(CREST_IMAGE, description="The SideQuest crest"),
             ],
-            pin=True,
+            keep_within=GUEST_KEEP_WITHIN,
         )
 
     @_sync_loop.before_loop
     async def _before_sync_loop(self) -> None:
         await self.bot.wait_until_ready()
 
-    async def _find_layout_message(self, channel: discord.TextChannel, bot_id: int) -> discord.Message | None:
-        """The bot's own layout message: ``IS_COMPONENTS_V2`` set and a media gallery as its first component."""
+    async def _find_layout_message(
+        self, channel: discord.TextChannel, bot_id: int
+    ) -> tuple[discord.Message | None, int]:
+        """The bot's own layout message and how many messages follow it.
+
+        It has ``IS_COMPONENTS_V2`` set and a media gallery as its first component.
+        """
+        newer = 0
         async for message in channel.history(limit=HISTORY_LIMIT):
+            newer += 1
             if message.author.id != bot_id:
                 continue
             if not message.flags.components_v2:
                 continue
             if message.components and message.components[0].type == discord.ComponentType.media_gallery:
-                return message
-        return None
+                return message, newer - 1
+        return None, newer
 
     async def _sync_channel(
         self,
@@ -554,7 +563,7 @@ class GateMessagesCog(commands.Cog):
         view: discord.ui.LayoutView,
         *,
         files: list[discord.File],
-        pin: bool,
+        keep_within: int | None = None,
     ) -> None:
         channel = find_text_channel(guild, channel_name)
         if channel is None:
@@ -563,8 +572,8 @@ class GateMessagesCog(commands.Cog):
         me = self.bot.user
         if me is None:
             return
-        existing = await self._find_layout_message(channel, me.id)
-        if existing is not None:
+        existing, newer = await self._find_layout_message(channel, me.id)
+        if existing is not None and (keep_within is None or newer < keep_within):
             if _message_signature(existing) == _view_signature(view):
                 return
             try:
@@ -576,15 +585,15 @@ class GateMessagesCog(commands.Cog):
                 logger.warning("Failed to edit gate message in #%s in guild %s", channel_name, guild.id, exc_info=True)
             return
         try:
-            message = await channel.send(view=view, files=files, allowed_mentions=discord.AllowedMentions.none())
+            await channel.send(view=view, files=files, allowed_mentions=discord.AllowedMentions.none(), silent=True)
         except discord.HTTPException:
             logger.warning("Failed to post gate message in #%s in guild %s", channel_name, guild.id, exc_info=True)
             return
-        if pin:
+        if existing is not None:
             try:
-                await message.pin(reason="Gate layout message")
+                await existing.delete()
             except discord.HTTPException:
-                logger.warning("Failed to pin gate message in #%s in guild %s", channel_name, guild.id, exc_info=True)
+                logger.warning("Failed to delete old gate message in #%s in guild %s", channel_name, guild.id)
 
     # --- Manual review request ---------------------------------------------------------------------------------
 

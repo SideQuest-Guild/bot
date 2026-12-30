@@ -143,7 +143,6 @@ def _fake_layout_message(view: discord.ui.LayoutView, *, author_id: int) -> Magi
     message.flags = SimpleNamespace(components_v2=True)
     message.components = [_FakeRawComponent(payload) for payload in view.to_components()]
     message.edit = AsyncMock()
-    message.pin = AsyncMock()
     return message
 
 
@@ -173,9 +172,7 @@ class TestSyncChannel:
         monkeypatch.setattr(gate_messages, "_web_settings", lambda: SimpleNamespace(GUILD_ID=guild.id))
         channel = named(guild.channels, "guest-chat")
         channel.history = _history([])
-        sent = MagicMock(spec=discord.Message)
-        sent.pin = AsyncMock()
-        channel.send = AsyncMock(return_value=sent)
+        channel.send = AsyncMock()
         configs = AsyncMock()
         configs.get.return_value = config
         cog = _make_cog(api=AsyncMock(), configs=configs, guild=guild)
@@ -187,7 +184,45 @@ class TestSyncChannel:
         assert isinstance(kwargs["view"], discord.ui.LayoutView)
         assert len(kwargs["files"]) == 2
         assert kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
-        sent.pin.assert_awaited_once()  # guest-chat's layout message is pinned
+
+    @pytest.mark.parametrize(("newer", "moves"), [(14, False), (15, True)])
+    async def test_guest_layout_moves_down_once_the_chat_buries_it(
+        self, monkeypatch: pytest.MonkeyPatch, *, newer: int, moves: bool
+    ) -> None:
+        guild, config = _server()
+        monkeypatch.setattr(gate_messages, "_web_settings", lambda: SimpleNamespace(GUILD_ID=guild.id))
+        channel = named(guild.channels, "guest-chat")
+        layout = _fake_layout_message(build_guest_view(guild, config), author_id=fakes.BOT_USER_ID)
+        layout.delete = AsyncMock()
+        channel.history = _history([MagicMock(author=SimpleNamespace(id=1)) for _ in range(newer)] + [layout])
+        channel.send = AsyncMock()
+        configs = AsyncMock()
+        configs.get.return_value = config
+
+        cog = _make_cog(api=AsyncMock(), configs=configs, guild=guild)
+
+        await cog._sync_loop.coro(cog)
+
+        assert (channel.send.await_count, layout.delete.await_count) == (int(moves), int(moves))
+        layout.edit.assert_not_called()
+
+    async def test_the_old_guest_layout_stays_if_the_new_one_cant_be_posted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        guild, config = _server()
+        monkeypatch.setattr(gate_messages, "_web_settings", lambda: SimpleNamespace(GUILD_ID=guild.id))
+        channel = named(guild.channels, "guest-chat")
+        layout = _fake_layout_message(build_guest_view(guild, config), author_id=fakes.BOT_USER_ID)
+        layout.delete = AsyncMock()
+        channel.history = _history([MagicMock(author=SimpleNamespace(id=1)) for _ in range(20)] + [layout])
+        channel.send = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500, reason="down"), "down"))
+        configs = AsyncMock()
+        configs.get.return_value = config
+        cog = _make_cog(api=AsyncMock(), configs=configs, guild=guild)
+
+        await cog._sync_loop.coro(cog)
+
+        layout.delete.assert_not_called()
 
     async def test_unchanged_message_is_left_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
         guild, config = _server()

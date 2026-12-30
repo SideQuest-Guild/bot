@@ -38,6 +38,9 @@ lives there.
   never sign in can press **I'd rather not sign in** in `#sign-the-ledger`, give their character name, and a
   request lands in `#officer-chat` with a **Confirm in guild** button for an officer.
 - **Guests can stay.** PUG players and friends who aren't in the guild keep `#guest-chat` for as long as they like.
+  Anyone who signed the ledger but isn't in the guild gets the *Guest* role, which the bot makes itself: they can read
+  Class Halls, Dungeons and Raids and `#pull-reviews`, and see who's in The Tavern and Goldshire Basement without
+  joining. It goes away within a minute of joining the guild.
   Each new sign-in is posted for officers with **Approve** and **Keep as guest**; a guest's **Approve** button keeps
   working for later. When a guest wants in, they press **Join the guild** in `#guest-chat` and give their character:
   officers get the request in `#officer-chat`, invite them in game, then press **Confirm in guild**.
@@ -149,8 +152,7 @@ lives there.
   channel and gives you an invite link for players outside the guild. Guests can chat in `#guest-chat`, read Class
   Halls and Dungeons and Raids, and start or reply to threads in `#pull-reviews`. They can see who's in The Tavern and
   Goldshire Basement but can't join. Each group's temporary role follows the shared PUG role's settings for the text
-  channels, checked every minute. Each PUG group has its
-  own temporary role, deleted when the group ends. Its players stay in the server as guests, and the next group's
+  channels, checked every minute. Each PUG group has its own temporary role, deleted when the group ends. Its players stay in the server as guests, and the next group's
   invite link lets them into that one too. Hosting earns badges: **Open Road** for the first PUG group that keeps an
   outside player and a guild member together for ten minutes, **Crossroads Host** for ten of those, and **Caravan
   Master** for twenty-five.

@@ -53,7 +53,13 @@ from discord.http import Route
 from sidequest_bot.api_client import APIError, NotFoundError
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors
-from sidequest_bot.lib.guest_access import GUEST_CHANNELS, LOOK_ONLY_VOICE, sync_guest_access
+from sidequest_bot.lib.guest_access import (
+    GUEST_CHANNELS,
+    LOOK_ONLY_VOICE,
+    find_guest_role,
+    sync_guest_access,
+    sync_guest_role,
+)
 from sidequest_bot.lib.instances import DUNGEONS_HIGH, DUNGEONS_LOW, RAIDS
 from sidequest_bot.plugins.welcome import autorole_block_reason
 from sidequest_common.schemas import (
@@ -2617,12 +2623,20 @@ class GroupFinderCog(commands.Cog):
             role = guild.get_role(config.pug_role_id)
             if role is None:
                 continue
+            guest = await find_guest_role(guild) if config.linked_role_id is not None else None
             await sync_guest_access(
                 guild,
                 role,
                 [found for role_id in self.pug_group_role_ids(guild.id) if (found := guild.get_role(role_id))],
-                signed_in=guild.get_role(config.linked_role_id) if config.linked_role_id is not None else None,
+                guest=guest,
             )
+            if guest is not None and config.linked_role_id is not None:
+                await sync_guest_role(
+                    guild,
+                    guest,
+                    linked_role_id=config.linked_role_id,
+                    roster_role=guild.get_role(config.roster_role_id) if config.roster_role_id is not None else None,
+                )
             for member in list(role.members):
                 if pug_role_is_spent(
                     {held.id for held in member.roles},

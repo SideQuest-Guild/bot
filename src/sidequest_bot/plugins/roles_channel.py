@@ -73,7 +73,8 @@ _AUTOMATIC_ROLE_ENTRIES: tuple[tuple[str, str], ...] = (
     ("Signed the Ledger", "Signed in with Discord on the site."),
     ("Battle-Tagged", "Linked Battle.net on the account page."),
     ("Away on a Quest", "Marked away dates on the account page that include today."),
-    ("PUG", "Invited to a PUG group from #lfg; removed 30 minutes after it ends unless they sign the ledger."),
+    ("Guest", "Signed the ledger but isn't in the guild. Can look around; removed once they join."),
+    ("PUG", "Invited to a PUG group from #lfg. They stay as a guest when it ends."),
 )
 
 _CLASS_ROLES_LINE = (

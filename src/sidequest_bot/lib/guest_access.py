@@ -1,11 +1,8 @@
-"""What guests see of the server: PUG players, during a group and after, and everyone who signed the ledger.
+"""What guests see of the server: PUG players, during a group and after.
 
 The guild PUG role's own channel settings, which officers edit in Discord, are the template for the text channels in
 :data:`GUEST_CHANNELS`. The voice channels in :data:`LOOK_ONLY_VOICE` are fixed here: guests see who's in them and
 can't join.
-
-Members hold the signed-in role too, and a role that denies something beats a member's server-wide permissions. So
-before it denies anything, every other role that opens the channel is given what it already had there by name.
 """
 
 import logging
@@ -29,7 +26,7 @@ GUEST_CHANNELS = {
     "roles": discord.TextChannel,
 }
 SIGNED_IN_CHANNELS = frozenset({CLASS_HALLS_FORUM, INSTANCES_FORUM, "pull-reviews"})
-"""The guest channels the signed-in role gets as well. It has its own settings in the others."""
+"""The text channels where the signed-in role briefly had settings."""
 LOOK_ONLY_VOICE = frozenset({"The Tavern", "Goldshire Basement"})
 
 _ACCESS = discord.Permissions(
@@ -59,36 +56,18 @@ async def _set(channel: discord.abc.GuildChannel, role: discord.Role, *, allow: 
         )
 
 
-async def _secure_members(channel: discord.abc.GuildChannel, guests: Collection[discord.Role], deny: int) -> bool:
-    """Keep ``deny`` on a role members also hold from reaching them. ``False`` if that can't be promised."""
-    if not deny:
-        return True
-    if channel.permissions_for(channel.guild.default_role).view_channel:
-        return False  # members see it without a role of their own here, so there's nothing to write it on
-    for role, overwrite in list(channel.overwrites.items()):
-        if not isinstance(role, discord.Role) or role in guests or not overwrite.view_channel:
-            continue
-        allowed, _ = overwrite.pair()
-        if implied := channel.permissions_for(role).value & deny & ~allowed.value:
-            await _set(channel, role, allow=implied, deny=0, mask=implied)
-    return True
-
-
 async def sync_guest_access(
     guild: discord.Guild,
     shared: discord.Role,
     groups: Collection[discord.Role],
     *,
     signed_in: discord.Role | None = None,
-    guest_role_ids: Collection[int] = (),
 ) -> None:
-    """Give every guest role its channels: ``shared`` (the guild PUG role), each group's own, and ``signed_in``.
+    """Give the PUG roles their channels: ``shared`` (the guild PUG role) and each group's own.
 
-    ``guest_role_ids`` are other roles a guest may hold, such as the gate's; none of them marks a member.
+    ``signed_in`` gets nothing of its own: members hold it too, and most of what they may do comes from server-wide
+    role permissions, which a channel setting on it would override. Settings it was given before are removed.
     """
-    guests = {shared, *groups, *(role for role in guild.roles if role.id in guest_role_ids)}
-    if signed_in is not None:
-        guests.add(signed_in)
     for channel in guild.channels:
         if channel.name in LOOK_ONLY_VOICE and isinstance(channel, discord.VoiceChannel):
             allow, deny, mask, roles = _VIEW, _CONNECT, _VIEW | _CONNECT, (shared, *groups)
@@ -102,7 +81,6 @@ async def sync_guest_access(
                 await _set(channel, role, allow=allow, deny=deny, mask=mask)
             if signed_in is None or channel.name not in SIGNED_IN_CHANNELS | LOOK_ONLY_VOICE:
                 continue
-            if await _secure_members(channel, guests, deny & mask):
-                await _set(channel, signed_in, allow=allow, deny=deny, mask=mask)
+            await _set(channel, signed_in, allow=0, deny=0, mask=mask)
         except discord.HTTPException:
             logger.warning("Failed to set guest access on #%s in guild %s", channel.name, guild.id, exc_info=True)

@@ -57,7 +57,13 @@ def _guild(
         new = discord.abc._Overwrites({"id": target_id, "type": 0, "allow": allow, "deny": deny})
         channel._overwrites = [*kept, new]
 
+    async def delete(channel_id: int, target_id: int, *, reason: str | None) -> None:
+        channel = guild.get_channel(channel_id)
+        assert channel is not None
+        channel._overwrites = [o for o in channel._overwrites if o.id != target_id]
+
     state.http.edit_channel_permissions.side_effect = edit
+    state.http.delete_channel_permissions = AsyncMock(side_effect=delete)
     return guild
 
 
@@ -65,7 +71,7 @@ def _can(guild: discord.Guild, channel_id: int, *role_ids: int) -> discord.Permi
     channel = guild.get_channel(channel_id)
     assert channel is not None
     member = MagicMock(spec=discord.Member, id=999, guild=guild)
-    member._roles = MagicMock(has=lambda role_id: role_id in role_ids)
+    member._roles = discord.utils.SnowflakeList(role_ids)
     member.roles = [guild.default_role, *(guild.get_role(r) for r in role_ids)]
     member.is_timed_out.return_value = False
     return channel.permissions_for(member)
@@ -78,50 +84,28 @@ async def _sync(guild: discord.Guild) -> None:
     await sync_guest_access(guild, shared, [group], signed_in=signed)
 
 
-async def test_guests_see_whos_in_the_tavern_and_only_members_can_join() -> None:
-    # As servers are usually set up: hidden from everyone, opened to members, joining left to the server's default.
-    hidden = {GUILD: (0, SEE), ADVENTURER: (SEE, 0), NPC: (SEE, 0)}
-    guild = _guild({TAVERN: ("The Tavern", VOICE, hidden), OFFICERS: ("War Room", VOICE, hidden)})
-    assert _can(guild, TAVERN, ADVENTURER, SIGNED).connect
+@pytest.mark.parametrize("by_channel", [True, False])
+async def test_members_keep_everything_and_old_signed_in_limits_are_removed(*, by_channel: bool) -> None:
+    """Whether members see a channel through its own settings or through their role's server-wide permissions."""
+    hidden = {GUILD: (0, SEE), ADVENTURER: (SEE, 0)} if by_channel else {}
+    limited = {**hidden, SIGNED: (SEE, JOIN)}
+    read_only = {**hidden, SIGNED: (SEE | THREADS, POST), PUG: (SEE | THREADS, POST)}
+    guild = _guild({TAVERN: ("The Tavern", VOICE, limited), HALLS: ("class-halls", FORUM, read_only)})
+    if not by_channel:
+        guild.default_role._permissions = JOIN | POST
+        adventurer = guild.get_role(ADVENTURER)
+        assert adventurer is not None
+        adventurer._permissions = SEE
+    assert not _can(guild, TAVERN, ADVENTURER, SIGNED).connect
     await _sync(guild)
-    for guest in ((PUG,), (GROUP, PUG), (SIGNED,)):
+    access = _can(guild, TAVERN, ADVENTURER, SIGNED)
+    assert (access.view_channel, access.connect) == (True, True)
+    assert _can(guild, HALLS, ADVENTURER, SIGNED).send_messages
+    assert not _can(guild, TAVERN, SIGNED).view_channel
+    for guest in ((PUG,), (GROUP, PUG)):
         access = _can(guild, TAVERN, *guest)
         assert (access.view_channel, access.connect) == (True, False)
-        assert not _can(guild, OFFICERS, *guest).view_channel
-    for member in ((ADVENTURER, SIGNED), (NPC, SIGNED), (ADVENTURER,)):
-        access = _can(guild, TAVERN, *member)
-        assert (access.view_channel, access.connect) == (True, True)
-
-
-async def test_signed_in_guests_get_what_the_pug_role_gets_and_members_keep_posting() -> None:
-    read_only = (SEE | THREADS, POST)
-    hidden = {GUILD: (0, SEE), ADVENTURER: (SEE, 0), PUG: read_only}
-    guild = _guild({HALLS: ("class-halls", FORUM, hidden), REVIEWS: ("pull-reviews", TEXT, hidden)})
-    for channel in (HALLS, REVIEWS):
-        assert _can(guild, channel, ADVENTURER, SIGNED).send_messages
-        assert not _can(guild, channel, SIGNED).view_channel
-    await _sync(guild)
-    for channel in (HALLS, REVIEWS):
-        assert _can(guild, channel, SIGNED) == _can(guild, channel, PUG) == _can(guild, channel, GROUP)
-        access = _can(guild, channel, SIGNED)
-        assert (access.view_channel, access.send_messages) == (True, False)
-        assert _can(guild, channel, ADVENTURER, SIGNED).send_messages
-
-
-async def test_a_member_role_that_cant_join_isnt_given_the_right_to() -> None:
-    guild = _guild(
-        {TAVERN: ("The Tavern", VOICE, {GUILD: (0, SEE | JOIN), ADVENTURER: (SEE | JOIN, 0), NPC: (SEE, 0)})}
-    )
-    await _sync(guild)
-    assert _can(guild, TAVERN, ADVENTURER, SIGNED).connect
-    assert not _can(guild, TAVERN, NPC, SIGNED).connect
-
-
-async def test_a_channel_everyone_sees_is_left_alone_for_signed_in_people() -> None:
-    guild = _guild({TAVERN: ("The Tavern", VOICE, {})}, everyone=SEE | JOIN)
-    await _sync(guild)
-    assert _can(guild, TAVERN, SIGNED).connect
-    assert _can(guild, TAVERN, ADVENTURER, SIGNED).connect
+    assert _can(guild, HALLS, GROUP) == _can(guild, HALLS, PUG)
 
 
 @pytest.mark.parametrize("name", ["The Tavern", "Goldshire Basement"])
@@ -129,6 +113,6 @@ async def test_a_second_run_changes_nothing(name: str) -> None:
     guild = _guild({TAVERN: (name, VOICE, {GUILD: (0, SEE), ADVENTURER: (SEE, 0)})})
     await _sync(guild)
     edits = guild._state.http.edit_channel_permissions
-    assert edits.await_count == 4  # the member role, then the PUG, group and signed-in roles
+    assert edits.await_count == 2
     await _sync(guild)
-    assert edits.await_count == 4
+    assert edits.await_count == 2

@@ -2622,7 +2622,6 @@ class GroupFinderCog(commands.Cog):
                 role,
                 [found for role_id in self.pug_group_role_ids(guild.id) if (found := guild.get_role(role_id))],
                 signed_in=guild.get_role(config.linked_role_id) if config.linked_role_id is not None else None,
-                guest_role_ids=[i for i in (config.gate_role_id, config.battlenet_role_id) if i is not None],
             )
             for member in list(role.members):
                 if pug_role_is_spent(

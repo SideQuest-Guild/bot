@@ -53,7 +53,7 @@ from discord.http import Route
 from sidequest_bot.api_client import APIError, NotFoundError
 from sidequest_bot.bot import SideQuestBot  # noqa: TC001  # discord.py evaluates app-command annotations at runtime
 from sidequest_bot.lib.embeds import Colors
-from sidequest_bot.lib.forums import CLASS_HALLS_FORUM, INSTANCES_FORUM
+from sidequest_bot.lib.guest_access import GUEST_CHANNELS, LOOK_ONLY_VOICE, sync_guest_access
 from sidequest_bot.lib.instances import DUNGEONS_HIGH, DUNGEONS_LOW, RAIDS
 from sidequest_bot.plugins.welcome import autorole_block_reason
 from sidequest_common.schemas import (
@@ -291,44 +291,6 @@ def tick_pug_minutes(pug_minutes: int, *, counted_ids: Collection[int], outsider
 
 
 LEDGER_CHANNEL_NAME = "sign-the-ledger"
-# Mirror only the guest-facing channels. Never copy unrelated grants (in particular, other groups' voice access).
-_PUG_CHANNELS = {
-    CLASS_HALLS_FORUM: discord.ForumChannel,
-    INSTANCES_FORUM: discord.ForumChannel,
-    "guest-chat": discord.TextChannel,
-    "pull-reviews": discord.TextChannel,
-    "roles": discord.TextChannel,
-    "The Tavern": discord.VoiceChannel,
-}
-_PUG_ACCESS = discord.Permissions(
-    view_channel=True,
-    read_message_history=True,
-    send_messages=True,
-    add_reactions=True,
-    create_public_threads=True,
-    create_private_threads=True,
-    send_messages_in_threads=True,
-    connect=True,
-).value
-
-
-async def _sync_pug_access(guild: discord.Guild, shared: discord.Role, temporary: discord.Role) -> None:
-    """Use the server's shared PUG overrides as the template, preserving unrelated permission bits."""
-    for channel in guild.channels:
-        kind = _PUG_CHANNELS.get(channel.name)
-        if kind is None or not isinstance(channel, kind):
-            continue
-        allow, deny = channel.overwrites_for(shared).pair()
-        current = channel.overwrites_for(temporary)
-        old_allow, old_deny = current.pair()
-        updated = discord.PermissionOverwrite.from_pair(
-            discord.Permissions((old_allow.value & ~_PUG_ACCESS) | (allow.value & _PUG_ACCESS)),
-            discord.Permissions((old_deny.value & ~_PUG_ACCESS) | (deny.value & _PUG_ACCESS)),
-        )
-        if updated != current:
-            await channel.set_permissions(
-                temporary, overwrite=None if updated.is_empty() else updated, reason="LFG: match PUG guest access"
-            )
 
 
 def pugrole_visibility_message(role_mention: str, visible: list[tuple[str, str]]) -> str:
@@ -339,7 +301,9 @@ def pugrole_visibility_message(role_mention: str, visible: list[tuple[str, str]]
     extra = [
         mention
         for name, mention in visible
-        if name != LEDGER_CHANNEL_NAME and (name not in _PUG_CHANNELS or name == "roles")
+        if name != LEDGER_CHANNEL_NAME
+        and name not in LOOK_ONLY_VOICE
+        and (name not in GUEST_CHANNELS or name == "roles")
     ]
     sees_ledger = any(name == LEDGER_CHANNEL_NAME for name, _ in visible)
     if extra:
@@ -1759,7 +1723,7 @@ class GroupFinderCog(commands.Cog):
                 use_voice_activation=True,
                 reason="LFG: PUG group access",
             )
-            await _sync_pug_access(guild, pug_role, group_role)
+            await sync_guest_access(guild, pug_role, [group_role])
         except discord.HTTPException:
             logger.warning("Failed to grant PUG access for channel %s", channel.id, exc_info=True)
             with contextlib.suppress(discord.HTTPException):
@@ -2653,12 +2617,13 @@ class GroupFinderCog(commands.Cog):
             role = guild.get_role(config.pug_role_id)
             if role is None:
                 continue
-            for role_id in self.pug_group_role_ids(guild.id):
-                if (temporary := guild.get_role(role_id)) is not None:
-                    try:
-                        await _sync_pug_access(guild, role, temporary)
-                    except discord.HTTPException:
-                        logger.warning("Failed to sync PUG access for role %s", role_id, exc_info=True)
+            await sync_guest_access(
+                guild,
+                role,
+                [found for role_id in self.pug_group_role_ids(guild.id) if (found := guild.get_role(role_id))],
+                signed_in=guild.get_role(config.linked_role_id) if config.linked_role_id is not None else None,
+                guest_role_ids=[i for i in (config.gate_role_id, config.battlenet_role_id) if i is not None],
+            )
             for member in list(role.members):
                 if pug_role_is_spent(
                     {held.id for held in member.roles},

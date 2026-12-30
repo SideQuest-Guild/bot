@@ -111,7 +111,7 @@ async def test_new_and_recovered_pug_roles_inherit_only_guest_access() -> None:
         [make_role(1, "@everyone"), shared], [raid, other, tavern, roles, halls, dungeons, pulls, guest], []
     )
     cog = _make_cog(guild=guild)
-    config = SimpleNamespace(pug_role_id=shared.id)
+    config = SimpleNamespace(pug_role_id=shared.id, linked_role_id=None, gate_role_id=None, battlenet_role_id=None)
     cog.bot.http = SimpleNamespace(request=AsyncMock(return_value={"code": "invite"}))
     temporary, _ = await cog._setup_pug_group(guild, raid, config)
     assert raid.overwrites[temporary].connect is True

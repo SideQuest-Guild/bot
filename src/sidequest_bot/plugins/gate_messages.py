@@ -220,7 +220,8 @@ def build_guest_view(guild: discord.Guild, config: GuildConfigSchema) -> discord
     container.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
     container.add_item(
         discord.ui.TextDisplay(
-            "### Until then\nChat here, hop into **Lobby** voice, and browse upcoming guild events on the site."
+            "### Until then\nChat here, hop into **Lobby** voice, read **class-halls** and **dungeons-and-raids**, and "
+            "see who's around in The Tavern. Upcoming guild events are on the site."
         )
     )
     container.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.large))

@@ -226,6 +226,8 @@ does two things, and nothing else on this page:
 - **Reminders and repeats.** A signup can ping everyone who's coming from 15 minutes to a day before the start. It can
   repeat every week or every 2 weeks: the next signup goes up when the raid ends, with a new soft reserve sheet if it
   uses one. Cancelling one raid keeps the next, unless the leader stops the repeat too.
+- **Upcoming raids.** Each signup post links to a page on the website that lists every raid coming up in that server.
+  Admins can turn the page off.
 - **Pull reviews,** for every raid signed up there, only the raids whose leader asks for them, or none.
 
 People with Manage Server choose who may post signups, where they go, and which raids get pull reviews, on that same page.

@@ -498,6 +498,7 @@ def _big_raid(people: int) -> RaidSignupPost:
         attending_ids=[],
         url="https://sidequest-guild.com/signups/?id=" + "x" * 36,
         softres_url="https://sidequest-guild.com/softres/sheet/?id=abcdefgh",
+        raids_url="https://sidequest-guild.com/servers/raids/?id=" + "x" * 36,
     )
 
 
@@ -510,6 +511,9 @@ def test_the_biggest_signup_fits_discords_limits(people: int) -> None:
     assert len(embed) <= EMBED_LIMIT
     assert len(embed.fields) <= 25
     assert all(1 <= len(field.value or "") <= FIELD_LIMIT for field in embed.fields)
+    assert f"[All raids]({signup.raids_url})" in (embed.fields[-1].value or "")
+    no_page = signup_embed(signup.model_copy(update={"raids_url": None}), icons)  # ty: ignore[invalid-argument-type]
+    assert "All raids" not in (no_page.fields[-1].value or "")
     assert len({item.custom_id for item in signup_view(signup).children}) == 9  # ty: ignore[possibly-unbound-attribute]
 
 

@@ -1333,7 +1333,7 @@ wheels = [
 [[package]]
 name = "sidequest-api"
 version = "0.1.0"
-source = { git = "https://github.com/SideQuest-Guild/website?subdirectory=api&rev=dbd9ecdbb15c48549e2234e3eb3064af8d3bd1b2#dbd9ecdbb15c48549e2234e3eb3064af8d3bd1b2" }
+source = { git = "https://github.com/SideQuest-Guild/website?subdirectory=api&rev=221b0611f3eaeb0bec4f3d8f25adb1104fbed0a3#221b0611f3eaeb0bec4f3d8f25adb1104fbed0a3" }
 dependencies = [
     { name = "advanced-alchemy", extra = ["uuid"] },
     { name = "alembic" },
@@ -1387,7 +1387,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=13" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pydantic-settings", specifier = ">=2.16" },
-    { name = "sidequest-common", git = "https://github.com/SideQuest-Guild/website?subdirectory=packages%2Fsidequest-common&rev=dbd9ecdbb15c48549e2234e3eb3064af8d3bd1b2" },
+    { name = "sidequest-common", git = "https://github.com/SideQuest-Guild/website?subdirectory=packages%2Fsidequest-common&rev=221b0611f3eaeb0bec4f3d8f25adb1104fbed0a3" },
     { name = "tenacity", specifier = ">=9.2" },
 ]
 
@@ -1402,13 +1402,13 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.9.0" },
     { name = "respx", specifier = ">=0.23" },
     { name = "ruff", specifier = ">=0.17" },
-    { name = "sidequest-api", git = "https://github.com/SideQuest-Guild/website?subdirectory=api&rev=dbd9ecdbb15c48549e2234e3eb3064af8d3bd1b2" },
+    { name = "sidequest-api", git = "https://github.com/SideQuest-Guild/website?subdirectory=api&rev=221b0611f3eaeb0bec4f3d8f25adb1104fbed0a3" },
 ]
 
 [[package]]
 name = "sidequest-common"
 version = "0.1.0"
-source = { git = "https://github.com/SideQuest-Guild/website?subdirectory=packages%2Fsidequest-common&rev=dbd9ecdbb15c48549e2234e3eb3064af8d3bd1b2#dbd9ecdbb15c48549e2234e3eb3064af8d3bd1b2" }
+source = { git = "https://github.com/SideQuest-Guild/website?subdirectory=packages%2Fsidequest-common&rev=221b0611f3eaeb0bec4f3d8f25adb1104fbed0a3#221b0611f3eaeb0bec4f3d8f25adb1104fbed0a3" }
 dependencies = [
     { name = "advanced-alchemy" },
     { name = "pydantic" },

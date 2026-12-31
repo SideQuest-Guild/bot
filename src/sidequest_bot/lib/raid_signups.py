@@ -154,6 +154,8 @@ def _build(signup: RaidSignupPost, emoji: Mapping[str, discord.Emoji]) -> discor
         links.append(f"[Soft reserves]({signup.softres_url})")
     if not signup.cancelled:
         links.append(f"[Google Calendar]({calendar_url(signup)})")
+    if signup.raids_url:
+        links.append(f"[All raids]({signup.raids_url})")
     embed.add_field(name="\u200b", value=" | ".join(links), inline=False)
     return embed
 

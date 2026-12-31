@@ -15,7 +15,7 @@ import contextlib
 import logging
 import re
 import time
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 from uuid import UUID
 
 import discord
@@ -39,6 +39,7 @@ from sidequest_bot.lib.raid_signups import (
     ROLE_EMOJI,
     ROLE_LABELS,
     class_emoji_name,
+    person_options,
     signup_embed,
     spec_emoji_name,
     spec_options,
@@ -50,6 +51,7 @@ from sidequest_common.schemas import (
     RaidAnswer,
     RaidRole,
     RaidSignupAnswer,
+    RaidSignupMove,
     RaidSignupPosted,
     RaidSignupUpdate,
     WowClass,
@@ -58,7 +60,7 @@ from sidequest_common.settings import WebSettings
 
 if TYPE_CHECKING:
     from sidequest_bot.api_client import SignupPull
-    from sidequest_common.schemas import DiscordServerSettings, RaidSignupPing, RaidSignupPost
+    from sidequest_common.schemas import DiscordServerSettings, RaidSignupAnswered, RaidSignupPing, RaidSignupPost
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +70,7 @@ DUE_POLL_SECONDS = 15
 PULL_POLL_SECONDS = 20
 MENTIONS_PER_MESSAGE = 60
 """Discord takes 2000 characters, and a mention can be 23."""
+OPTIONS_PER_MENU = 25
 PING_COOLDOWN_SECONDS = 300
 EMOJI_CHECK_HOURS = 6
 MAX_CHANNELS = 500
@@ -148,6 +151,19 @@ class SpecSelect(discord.ui.Select):
         )
 
 
+class PersonSelect(discord.ui.Select):
+    """Asks the leader who to move. ``picked`` gets the click and that person's id on the signup."""
+
+    def __init__(self, options: list[discord.SelectOption], picked: Any) -> None:
+        first, last = options[0].label.split(".")[0], options[-1].label.split(".")[0]
+        super().__init__(placeholder=f"Who? {first} to {last}" if first != last else "Who?", options=options)
+        self.picked = picked
+
+    async def callback(self, interaction: discord.Interaction[Any]) -> None:
+        """Go on with the person they picked."""
+        await self.picked(interaction, UUID(self.values[0]))
+
+
 class ActionButton(discord.ui.Button):
     """A button in one of the private replies, running ``action`` with the click."""
 
@@ -165,6 +181,19 @@ def _private_view(*items: discord.ui.Item[Any]) -> discord.ui.View:
     for item in items:
         view.add_item(item)
     return view
+
+
+def _role_name(role: RaidRole) -> str:
+    """The role as its limit counts it: melee and ranged are both DPS."""
+    return "DPS" if role in (RaidRole.MELEE, RaidRole.RANGED) else ROLE_LABELS[role].lower()
+
+
+def _benched(result: RaidSignupAnswered, role: RaidRole | None) -> str:
+    """Why someone who asked to come is on the bench, and what happens next."""
+    if result.bench_reason == "leader":
+        return "The raid leader put you on the **bench**, so only they can give you a seat."
+    taken = f"{_role_name(role)} spot" if result.bench_reason == "role" and role is not None else "seat"
+    return f"Every {taken} is taken, so you're on the **bench**. If one opens up you'll get it, and a ping."
 
 
 def _starts(signup: RaidSignupPost) -> str:
@@ -375,7 +404,8 @@ class RaidSignupsCog(commands.Cog):
 
         leave_button = ActionButton("Take me off", leave)
         if role is None:
-            await _tell(interaction, ANSWERED[result.status], _private_view(leave_button))
+            text = _benched(result, role) if result.benched else ANSWERED[result.status]
+            await _tell(interaction, text, _private_view(leave_button))
             return
 
         async def ask_spec(click: discord.Interaction[Any]) -> None:
@@ -386,7 +416,7 @@ class RaidSignupsCog(commands.Cog):
         if picked is not None:
             text = f"You're signed up as **{spec} {picked[0].value.title()}** ({ROLE_LABELS[role]})."
         if result.benched:
-            text = "Every seat is taken, so you're on the **bench**. If one opens up you'll get it, and a ping."
+            text = _benched(result, role)
         if result.needs_spec:
             await _tell(
                 interaction, f"{text} What do you play?", _private_view(SpecSelect(self, signup_id, role), leave_button)
@@ -447,13 +477,68 @@ class RaidSignupsCog(commands.Cog):
                 sure = _private_view(ActionButton("Cancel the raid", really, discord.ButtonStyle.danger))
             await click.response.send_message("Cancel this raid? It can't be undone.", view=sure, ephemeral=True)
 
+        async def move(click: discord.Interaction[Any]) -> None:
+            await self._ask_who(click, signup_id)
+
         tools = _private_view(
             link_button("Edit on the site", signup.url),
+            ActionButton("Move people", move),
             ActionButton("Reopen signups" if signup.closed else "Close signups", toggle),
             ActionButton("Ping everyone coming", ping),
             ActionButton("Cancel the raid", cancel, discord.ButtonStyle.danger),
         )
         await _tell(interaction, f"**{signup.title}**: leader tools", tools)
+
+    async def _ask_who(self, interaction: discord.Interaction[Any], signup_id: UUID) -> None:
+        """Let the leader pick someone, then a role or the bench for them."""
+        await interaction.response.defer()
+        try:
+            signup = await self.bot.api.get_signup(self.guild_id, signup_id)
+        except APIError as error:
+            await _tell(interaction, error.detail)
+            return
+        people = {person.id: person for person in signup.people if person.status is not RaidAnswer.ABSENT}
+        if not people:
+            await _tell(interaction, "Nobody has signed up yet.")
+            return
+
+        async def picked(click: discord.Interaction[Any], person_id: UUID) -> None:
+            person = people[person_id]
+
+            def to(place: RaidRole | Literal["bench"], label: str) -> ActionButton:
+                async def go(second: discord.Interaction[Any]) -> None:
+                    await self._move(second, signup_id, person_id, place, f"**{name}**: {label}.")
+
+                return ActionButton(label, go)
+
+            name = discord.utils.escape_markdown(person.name)
+            places = [to(role, label) for role, label in ROLE_LABELS.items()]
+            await click.response.send_message(
+                f"Move **{name}** to:", view=_private_view(*places, to("bench", "Bench")), ephemeral=True
+            )
+
+        options = person_options(list(people.values()), self.emoji)
+        menus = [PersonSelect(chunk, picked) for chunk in discord.utils.as_chunks(options, OPTIONS_PER_MENU)]
+        await _tell(interaction, "Who do you want to move? Role limits don't hold you back.", _private_view(*menus))
+
+    async def _move(
+        self,
+        interaction: discord.Interaction[Any],
+        signup_id: UUID,
+        person_id: UUID,
+        to: RaidRole | Literal["bench"],
+        done: str,
+    ) -> None:
+        await interaction.response.defer()
+        try:
+            signup = await self.bot.api.move_signup_person_as(
+                self.guild_id, signup_id, person_id, interaction.user.id, RaidSignupMove(to=to)
+            )
+        except APIError as error:
+            await _tell(interaction, error.detail)
+            return
+        self.show(signup)
+        await _tell(interaction, done)
 
     async def _change(
         self, interaction: discord.Interaction[Any], signup_id: UUID, change: RaidSignupUpdate, done: str
@@ -523,7 +608,9 @@ class RaidSignupsCog(commands.Cog):
             return
         text = _starts(signup)
         if ping.kind == "moved":
-            text = f"A seat opened up, so you're off the bench and in. {text} Can't make it? Press **Absence**."
+            text = f"You have a seat now, so you're off the bench. {text} Can't make it? Press **Absence**."
+        elif ping.kind == "benched":
+            text = f"The raid leader moved you to the bench. {text}"
         await self._mention(channel, signup, ping.discord_ids, text)
 
     # --- Pull reviews ----------------------------------------------------------------------------------------

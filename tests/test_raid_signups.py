@@ -214,7 +214,7 @@ async def test_a_full_raid_says_you_are_on_the_bench(cog: RaidSignupsCog, server
     for _ in range(2):
         await cog._due_loop.coro(cog)
     [ping] = [call for call in channel.send.await_args_list if call.args]
-    assert ping.args[0].startswith(f"<@{MANAGER}>\nA seat opened up")
+    assert ping.args[0].startswith(f"<@{MANAGER}>\nYou have a seat now")
 
 
 @pytest.mark.parametrize("action", ["bench", "late", "tentative", "absent"])
@@ -288,6 +288,61 @@ async def _change_signup(database_url: str, **values: Any) -> None:
     async with engine.begin() as connection:
         await connection.execute(update(RaidSignup).values(**values))
     await engine.dispose()
+
+
+async def test_a_full_role_says_so_and_shows_on_the_post(
+    cog: RaidSignupsCog, server: MagicMock, signup_id: UUID, database_url: str
+) -> None:
+    await _change_signup(database_url, size=10, max_tanks=1, max_dps=0)
+    await _post(cog)
+    [message] = server.get_channel(CHANNEL).messages
+    await _press(cog, signup_id, "tank")
+    assert "🛡️ **1**/1 · 💚 **0** · ⚔️ **0**/0" in message.embeds[0].description
+    assert "Every tank spot is taken" in _reply(await _press(cog, signup_id, "tank", MANAGER))[0]
+    assert "Every DPS spot is taken" in _reply(await _press(cog, signup_id, "ranged", LEADER))[0]
+    late = _reply(await _press(cog, signup_id, "late", LEADER))[0]
+    assert "If one opens up you'll get it" in late
+
+
+async def test_the_leader_moves_people_from_discord(cog: RaidSignupsCog, server: MagicMock, signup_id: UUID) -> None:
+    await _post(cog)
+    channel = server.get_channel(CHANNEL)
+    await _press(cog, signup_id, "tank")
+    await _press(cog, signup_id, "late", MANAGER)
+
+    async def move(number: int, place: str) -> str:
+        _, tools = _reply(await _press(cog, signup_id, "menu", LEADER))
+        asked = _click(cog, LEADER)
+        await _button(tools, "Move people").callback(asked)
+        [menu] = _reply(asked)[1]
+        menu._values = [next(option.value for option in menu.options if option.label.startswith(f"{number}."))]
+        chosen = _click(cog, LEADER)
+        await menu.callback(chosen)
+        places = chosen.response.send_message.await_args.kwargs["view"].children
+        moved = _click(cog, LEADER)
+        await _button(places, place).callback(moved)
+        await _settle(cog)
+        return _reply(moved)[0]
+
+    assert await move(1, "Bench") == "**Raider 502**: Bench."
+    await cog._due_loop.coro(cog)
+    [ping] = [call.args[0] for call in channel.send.await_args_list if call.args]
+    assert ping.startswith(f"<@{RAIDER}>\nThe raid leader moved you to the bench.")
+    assert "🪑 Bench (2)" in _fields(channel.messages[0])
+    assert "The raid leader put you on the **bench**" in _reply(await _press(cog, signup_id, "tank"))[0]
+    assert await move(2, "Healer") == "**Raider 503**: Healer."
+
+
+async def test_the_biggest_signup_fits_the_leaders_menus(cog: RaidSignupsCog, signup_id: UUID) -> None:
+    cog.bot.api = SimpleNamespace(get_signup=AsyncMock(return_value=_big_raid(100)))
+    asked = _click(cog, LEADER)
+    await cog._ask_who(asked, signup_id)
+    menus = _reply(asked)[1]
+    assert len(menus) <= 5
+    options = [option for menu in menus for option in menu.options]
+    assert all(len(menu.options) <= 25 and len(menu.placeholder) <= 150 for menu in menus)
+    assert all(len(option.label) <= 100 for option in options)
+    assert len({option.value for option in options}) == len(options)
 
 
 async def test_a_reminder_pings_everyone_coming_once(
@@ -366,9 +421,10 @@ def _big_raid(people: int) -> RaidSignupPost:
     for number in range(people):
         role, wow_class, spec = choices[number % len(choices)]
         status = RaidAnswer.GOING if number < 40 else RaidAnswer.BENCH
-        everyone.append(
-            RaidSignupPerson(number=number + 1, name="W" * 32, status=status, role=role, wow_class=wow_class, spec=spec)
+        person = RaidSignupPerson(
+            id=uuid4(), number=number + 1, name="W" * 32, status=status, role=role, wow_class=wow_class, spec=spec
         )
+        everyone.append(person)
     return RaidSignupPost(
         id=uuid4(),
         server_id="1",
@@ -382,6 +438,9 @@ def _big_raid(people: int) -> RaidSignupPost:
         starts_at=now,
         ends_at=now + timedelta(hours=3),
         size=40,
+        max_tanks=2,
+        max_healers=10,
+        max_dps=28,
         pull_reviews=False,
         leader_name="Legs",
         closed=False,

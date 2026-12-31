@@ -1,15 +1,16 @@
 """How a raid signup looks in Discord."""
 
+from collections import Counter
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
 import discord
 
 from sidequest_bot.lib.embeds import Colors, make_embed, pack_lines, truncate
-from sidequest_common.schemas import ROLE_SPECS, RaidAnswer, RaidRole
+from sidequest_common.schemas import ROLE_SPECS, RaidAnswer, RaidRole, role_limit_field
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
     from datetime import datetime
 
     from sidequest_common.schemas import RaidSignupPerson, RaidSignupPost
@@ -106,7 +107,8 @@ def _description(signup: RaidSignupPost) -> str:
     if signup.description:
         parts.append(signup.description)
     start = f"📅 {_stamp(signup.starts_at, 'D')} · {_stamp(signup.starts_at, 't')} - {_stamp(signup.ends_at, 't')}"
-    parts.append(f"{' · '.join(facts)}\n{start} · {_stamp(signup.starts_at, 'R')}")
+    lines = [" · ".join(facts), _role_counts(signup), f"{start} · {_stamp(signup.starts_at, 'R')}"]
+    parts.append("\n".join(filter(None, lines)))
     return "\n\n".join(parts)
 
 

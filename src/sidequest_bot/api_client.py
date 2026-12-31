@@ -108,6 +108,7 @@ from sidequest_common.schemas.raid_signups import (
     DiscordServerSettings,
     RaidSignupAnswer,
     RaidSignupAnswered,
+    RaidSignupMove,
     RaidSignupPing,
     RaidSignupPost,
     RaidSignupPosted,
@@ -1750,6 +1751,13 @@ class SideQuestAPI:
         path = f"{self._guild(site_guild_id)}/raid-signups/{signup_id}/as/{discord_id}"
         data = await self._request("PATCH", path, body=changes, exclude_unset=True)
         return _parse(RaidSignupPost.model_validate, data)
+
+    async def move_signup_person_as(
+        self, site_guild_id: int, signup_id: UUID, person_id: UUID, discord_id: int, move: RaidSignupMove
+    ) -> RaidSignupPost:
+        """Move someone on or off the bench for whoever asked. ``APIError`` 403 unless they run the signup."""
+        path = f"{self._guild(site_guild_id)}/raid-signups/{signup_id}/people/{person_id}/as/{discord_id}"
+        return _parse(RaidSignupPost.model_validate, await self._request("PATCH", path, body=move))
 
     async def list_signup_pulls(self, site_guild_id: int) -> list[SignupPull]:
         """Finished pull reviews to post in signups' servers."""

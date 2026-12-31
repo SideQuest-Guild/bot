@@ -81,6 +81,11 @@ def calendar_url(signup: RaidSignupPost) -> str:
     return f"https://calendar.google.com/calendar/render?{urlencode(query)}"
 
 
+def repeat_text(days: int) -> str:
+    """How often a repeating raid comes round."""
+    return "Every week" if days == 7 else f"Every {days // 7} weeks"  # noqa: PLR2004
+
+
 def _description(signup: RaidSignupPost) -> str:
     coming = sum(1 for person in signup.people if person.status in (RaidAnswer.GOING, RaidAnswer.LATE))
     loot = "MS > OS" if signup.loot == "msos" else "Soft reserve"
@@ -89,6 +94,8 @@ def _description(signup: RaidSignupPost) -> str:
         f"👥 **{coming}**/{signup.size}",
         f"🎲 {loot}",
     ]
+    if signup.repeat_days:
+        facts.append(f"🔁 {repeat_text(signup.repeat_days)}")
     if signup.raid_name:
         facts.insert(0, f"🏰 {signup.raid_name}")
     parts = []

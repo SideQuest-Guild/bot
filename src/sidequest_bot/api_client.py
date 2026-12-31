@@ -108,6 +108,7 @@ from sidequest_common.schemas.raid_signups import (
     DiscordServerSettings,
     RaidSignupAnswer,
     RaidSignupAnswered,
+    RaidSignupPing,
     RaidSignupPost,
     RaidSignupPosted,
     RaidSignupUpdate,
@@ -413,6 +414,7 @@ class SignupPull(BaseModel):
 
 _SIGNUP_PULLS = TypeAdapter(list[SignupPull])
 _SIGNUP_POSTS = TypeAdapter(list[RaidSignupPost])
+_SIGNUP_PINGS = TypeAdapter(list[RaidSignupPing])
 
 WeeklyCategory = Literal["Professions", "Classes", "Raids", "Dungeons", "Blue posts"]
 
@@ -1714,6 +1716,11 @@ class SideQuestAPI:
         """Signups, in any server, whose post is missing or out of date."""
         data = await self._request("GET", f"{self._guild(site_guild_id)}/raid-signups/pending")
         return _parse(_SIGNUP_POSTS.validate_python, data)
+
+    async def take_signup_pings(self, site_guild_id: int) -> list[RaidSignupPing]:
+        """Reminders and bench moves to ping people about. The site hands each over once, so send them all."""
+        data = await self._request("POST", f"{self._guild(site_guild_id)}/raid-signups/due")
+        return _parse(_SIGNUP_PINGS.validate_python, data)
 
     async def get_signup(self, site_guild_id: int, signup_id: UUID) -> RaidSignupPost:
         """One signup."""

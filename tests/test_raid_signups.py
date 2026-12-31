@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import discord
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sidequest_bot.api_client import APIUnavailableError
@@ -21,6 +22,7 @@ from sidequest_common.schemas import (
     RaidAnswer,
     RaidRole,
     RaidSignupPerson,
+    RaidSignupPing,
     RaidSignupPost,
 )
 from sidequest_common.settings import WebSettings
@@ -204,7 +206,15 @@ async def test_a_full_raid_says_you_are_on_the_bench(cog: RaidSignupsCog, server
     await _press(cog, signup_id, "tank")
     text, _ = _reply(await _press(cog, signup_id, "tank", MANAGER))
     assert "on the **bench**" in text
-    assert "🪑 Bench (1)" in _fields(server.get_channel(CHANNEL).messages[0])
+    channel = server.get_channel(CHANNEL)
+    assert "🪑 Bench (1)" in _fields(channel.messages[0])
+
+    await _press(cog, signup_id, "absent")
+    assert "`2` **Raider 503**" in _fields(channel.messages[0])["🛡️ Tank (1)"]
+    for _ in range(2):
+        await cog._due_loop.coro(cog)
+    [ping] = [call for call in channel.send.await_args_list if call.args]
+    assert ping.args[0].startswith(f"<@{MANAGER}>\nA seat opened up")
 
 
 @pytest.mark.parametrize("action", ["bench", "late", "tentative", "absent"])
@@ -271,6 +281,63 @@ async def test_a_ping_reaches_only_people_who_are_coming(
     assert f"<@{MANAGER}>" not in pings[0].args[0]
     allowed = pings[0].kwargs["allowed_mentions"]
     assert (allowed.everyone, allowed.roles) == (False, False)
+
+
+async def _change_signup(database_url: str, **values: Any) -> None:
+    engine = create_async_engine(database_url)
+    async with engine.begin() as connection:
+        await connection.execute(update(RaidSignup).values(**values))
+    await engine.dispose()
+
+
+async def test_a_reminder_pings_everyone_coming_once(
+    cog: RaidSignupsCog, server: MagicMock, signup_id: UUID, database_url: str
+) -> None:
+    await _post(cog)
+    await _press(cog, signup_id, "healer")
+    now = datetime.now(UTC)
+    await _change_signup(database_url, starts_at=now + timedelta(minutes=30), remind_at=now)
+    for _ in range(2):
+        await cog._due_loop.coro(cog)
+    channel = server.get_channel(CHANNEL)
+    [ping] = [call for call in channel.send.await_args_list if call.args]
+    assert ping.args[0].startswith(f"<@{RAIDER}>\n**Pures Hyjal PUG** starts <t:")
+    assert (ping.kwargs["allowed_mentions"].everyone, ping.kwargs["allowed_mentions"].roles) == (False, False)
+    [link] = ping.kwargs["view"].children
+    assert link.url.endswith(f"/{SERVER}/{CHANNEL}/{channel.messages[0].id}")
+
+
+async def test_a_channel_that_refuses_a_ping_does_not_hold_up_the_others(cog: RaidSignupsCog) -> None:
+    def ping(channel_id: str) -> RaidSignupPing:
+        signup = _big_raid(1).model_copy(update={"server_id": str(SERVER), "channel_id": channel_id})
+        return RaidSignupPing(kind="reminder", signup=signup, discord_ids=[str(number) for number in range(100)])
+
+    refused, fine = MagicMock(), MagicMock()
+    refused.send = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "Missing Access"))
+    fine.send = AsyncMock()
+    cog._channel = lambda _server, channel: {"1": refused, "2": None, "3": fine}[channel]
+    cog.bot.api = SimpleNamespace(take_signup_pings=AsyncMock(return_value=[ping("1"), ping("2"), ping("3")]))
+    await cog._due_loop.coro(cog)
+    sent = [call.args[0] for call in fine.send.await_args_list]
+    assert sum(text.count("<@") for text in sent) == 100
+    assert all(len(text) <= 2000 for text in sent)
+
+
+@pytest.mark.parametrize(("label", "left"), [("Cancel just this one", 7), ("Cancel and stop repeating", 0)])
+async def test_cancelling_a_repeating_raid_asks_about_the_next_ones(
+    cog: RaidSignupsCog, server: MagicMock, signup_id: UUID, database_url: str, label: str, left: int
+) -> None:
+    await _change_signup(database_url, repeat_days=7, timezone="America/Chicago")
+    await _post(cog)
+    assert "🔁 Every week" in server.get_channel(CHANNEL).messages[0].embeds[0].description
+    _, tools = _reply(await _press(cog, signup_id, "menu", LEADER))
+    asked = _click(cog, LEADER)
+    await _button(tools, "Cancel the raid").callback(asked)
+    choices = asked.response.send_message.await_args.kwargs["view"].children
+    await _button(choices, label).callback(_click(cog, LEADER))
+    await _settle(cog)
+    saved = await cog.bot.api.get_signup(SITE_GUILD, signup_id)
+    assert (saved.cancelled, saved.repeat_days) == (True, left)
 
 
 async def test_the_site_learns_who_may_post_and_where(cog: RaidSignupsCog, server: MagicMock) -> None:

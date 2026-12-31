@@ -6,6 +6,7 @@ the server and channel filled in. The bot then:
 - reports each server's channels, roles, and who may manage or post there, so the site can show admins their settings;
 - posts signups the site has queued, and edits the post whenever something changes;
 - records what people answer with the buttons;
+- pings people before the raid, and when they're moved off the bench into a free seat;
 - posts pull reviews for raids whose signup, or server, asks for them.
 """
 
@@ -57,13 +58,16 @@ from sidequest_common.settings import WebSettings
 
 if TYPE_CHECKING:
     from sidequest_bot.api_client import SignupPull
-    from sidequest_common.schemas import DiscordServerSettings, RaidSignupPost
+    from sidequest_common.schemas import DiscordServerSettings, RaidSignupPing, RaidSignupPost
 
 logger = logging.getLogger(__name__)
 
 REPORT_SECONDS = 60
 POST_POLL_SECONDS = 5
+DUE_POLL_SECONDS = 15
 PULL_POLL_SECONDS = 20
+MENTIONS_PER_MESSAGE = 60
+"""Discord takes 2000 characters, and a mention can be 23."""
 PING_COOLDOWN_SECONDS = 300
 EMOJI_CHECK_HOURS = 6
 MAX_CHANNELS = 500
@@ -73,7 +77,7 @@ ANSWERED = {
     RaidAnswer.LATE: "You're marked as **late**. You keep a seat.",
     RaidAnswer.TENTATIVE: "You're marked as **tentative**.",
     RaidAnswer.ABSENT: "You're marked as **not coming**.",
-    RaidAnswer.BENCH: "You're on the **bench**.",
+    RaidAnswer.BENCH: "You're on the **bench**. Press your role if you'd like a seat.",
 }
 
 _CUSTOM_ID_RE = re.compile(
@@ -163,6 +167,11 @@ def _private_view(*items: discord.ui.Item[Any]) -> discord.ui.View:
     return view
 
 
+def _starts(signup: RaidSignupPost) -> str:
+    when = discord.utils.format_dt(signup.starts_at, "R")
+    return f"**{discord.utils.escape_markdown(signup.title)}** starts {when}."
+
+
 async def _tell(interaction: discord.Interaction[Any], text: str, view: discord.ui.View | None = None) -> None:
     """Answer only the person who clicked."""
     await interaction.followup.send(text, ephemeral=True, view=view or discord.utils.MISSING)
@@ -192,12 +201,13 @@ class RaidSignupsCog(commands.Cog):
         """Start the background jobs."""
         self._report_loop.start()
         self._post_loop.start()
+        self._due_loop.start()
         self._pull_loop.start()
         self._emoji_loop.start()
 
     async def cog_unload(self) -> None:
         """Stop the background jobs."""
-        for loop in (self._report_loop, self._post_loop, self._pull_loop, self._emoji_loop):
+        for loop in (self._report_loop, self._post_loop, self._due_loop, self._pull_loop, self._emoji_loop):
             loop.cancel()
         for task in self._showing.values():
             task.cancel()
@@ -376,7 +386,7 @@ class RaidSignupsCog(commands.Cog):
         if picked is not None:
             text = f"You're signed up as **{spec} {picked[0].value.title()}** ({ROLE_LABELS[role]})."
         if result.benched:
-            text = "Every seat is taken, so you're on the **bench**. Press your role again if one frees up."
+            text = "Every seat is taken, so you're on the **bench**. If one opens up you'll get it, and a ping."
         if result.needs_spec:
             await _tell(
                 interaction, f"{text} What do you play?", _private_view(SpecSelect(self, signup_id, role), leave_button)
@@ -424,7 +434,17 @@ class RaidSignupsCog(commands.Cog):
             async def really(second: discord.Interaction[Any]) -> None:
                 await self._change(second, signup_id, RaidSignupUpdate(cancelled=True), "The raid is cancelled.")
 
-            sure = _private_view(ActionButton("Cancel the raid", really, discord.ButtonStyle.danger))
+            async def really_all(second: discord.Interaction[Any]) -> None:
+                stop = RaidSignupUpdate(cancelled=True, repeat_days=0)
+                await self._change(second, signup_id, stop, "The raid is cancelled, and it no longer repeats.")
+
+            if signup.repeat_days:
+                sure = _private_view(
+                    ActionButton("Cancel just this one", really, discord.ButtonStyle.danger),
+                    ActionButton("Cancel and stop repeating", really_all, discord.ButtonStyle.danger),
+                )
+            else:
+                sure = _private_view(ActionButton("Cancel the raid", really, discord.ButtonStyle.danger))
             await click.response.send_message("Cancel this raid? It can't be undone.", view=sure, ephemeral=True)
 
         tools = _private_view(
@@ -462,18 +482,49 @@ class RaidSignupsCog(commands.Cog):
         if channel is None or not signup.attending_ids:
             await _tell(interaction, "Nobody has signed up yet.")
             return
-        mentions = " ".join(f"<@{person}>" for person in signup.attending_ids)
-        when = discord.utils.format_dt(signup.starts_at, "R")
         try:
-            await channel.send(
-                f"{mentions}\n**{discord.utils.escape_markdown(signup.title)}** starts {when}.",
-                allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
-            )
+            await self._mention(channel, signup, signup.attending_ids, _starts(signup))
         except discord.HTTPException:
             await _tell(interaction, "Discord didn't let me post that.")
             return
         self._pinged[signup_id] = time.monotonic()
         await _tell(interaction, "Pinged everyone who's coming.")
+
+    @staticmethod
+    async def _mention(channel: discord.TextChannel, signup: RaidSignupPost, people: list[str], text: str) -> None:
+        """Ping ``people`` with ``text``, linking the signup and its reserves."""
+        links = [link_button("Signup", signup.message_url or signup.url)]
+        if signup.softres_url:
+            links.append(link_button("Soft reserves", signup.softres_url))
+        *earlier, last = discord.utils.as_chunks(people, MENTIONS_PER_MESSAGE)
+        allowed = discord.AllowedMentions(users=True, roles=False, everyone=False)
+        for chunk in earlier:
+            await channel.send(" ".join(f"<@{person}>" for person in chunk), allowed_mentions=allowed)
+        mentions = " ".join(f"<@{person}>" for person in last)
+        await channel.send(f"{mentions}\n{text}", view=link_view(*links), allowed_mentions=allowed)
+
+    @tasks.loop(seconds=DUE_POLL_SECONDS)
+    async def _due_loop(self) -> None:
+        try:
+            pings = await self.bot.api.take_signup_pings(self.guild_id)
+        except APIError:
+            logger.warning("Couldn't ask who to ping about signups", exc_info=True)
+            return
+        for ping in pings:
+            try:
+                await self._send_ping(ping)
+            except discord.HTTPException:
+                logger.warning("Couldn't send the %s ping for signup %s", ping.kind, ping.signup.id, exc_info=True)
+
+    async def _send_ping(self, ping: RaidSignupPing) -> None:
+        signup = ping.signup
+        channel = self._channel(signup.server_id, signup.channel_id)
+        if channel is None:
+            return
+        text = _starts(signup)
+        if ping.kind == "moved":
+            text = f"A seat opened up, so you're off the bench and in. {text} Can't make it? Press **Absence**."
+        await self._mention(channel, signup, ping.discord_ids, text)
 
     # --- Pull reviews ----------------------------------------------------------------------------------------
 
@@ -541,6 +592,7 @@ class RaidSignupsCog(commands.Cog):
 
     @_report_loop.before_loop
     @_post_loop.before_loop
+    @_due_loop.before_loop
     @_pull_loop.before_loop
     @_emoji_loop.before_loop
     async def _before_loop(self) -> None:

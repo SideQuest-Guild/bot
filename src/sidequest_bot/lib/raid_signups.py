@@ -87,6 +87,23 @@ def repeat_text(days: int) -> str:
     return "Every week" if days == 7 else f"Every {days // 7} weeks"  # noqa: PLR2004
 
 
+def _role_counts(signup: RaidSignupPost) -> str | None:
+    """Seats taken per role, once a role has a limit. Late raiders keep their seat, so they count."""
+    limits = {"max_tanks": "🛡️", "max_healers": "💚", "max_dps": "⚔️"}
+    if all(getattr(signup, field) is None for field in limits):
+        return None
+    taken = Counter(
+        role_limit_field(person.role)
+        for person in signup.people
+        if person.status in (RaidAnswer.GOING, RaidAnswer.LATE)
+    )
+    counts = []
+    for field, icon in limits.items():
+        limit = getattr(signup, field)
+        counts.append(f"{icon} **{taken[field]}**" + (f"/{limit}" if limit is not None else ""))
+    return " · ".join(counts)
+
+
 def _description(signup: RaidSignupPost) -> str:
     coming = sum(1 for person in signup.people if person.status in (RaidAnswer.GOING, RaidAnswer.LATE))
     loot = "MS > OS" if signup.loot == "msos" else "Soft reserve"
@@ -141,6 +158,28 @@ def signup_embed(signup: RaidSignupPost, emoji: Mapping[str, discord.Emoji]) -> 
     """The post. A raid too big for Discord's limit goes without class icons, which take most of the text."""
     embed = _build(signup, emoji)
     return embed if len(embed) <= EMBED_LIMIT else _build(signup, {})
+
+
+def person_options(
+    people: Sequence[RaidSignupPerson], emoji: Mapping[str, discord.Emoji]
+) -> list[discord.SelectOption]:
+    """People the leader can move, with where they are now. The value is their id on the signup."""
+    return [
+        discord.SelectOption(
+            label=truncate(f"{person.number}. {person.name}", 100),
+            value=str(person.id),
+            description=_place(person),
+            emoji=spec_emoji(emoji, person.wow_class, person.spec),
+        )
+        for person in people
+    ]
+
+
+def _place(person: RaidSignupPerson) -> str:
+    role = ROLE_LABELS[person.role] if person.role is not None else None
+    if person.status is RaidAnswer.GOING:
+        return role or "Coming"
+    return f"{ANSWER_LABELS[person.status]}, {role}" if role else ANSWER_LABELS[person.status]
 
 
 def spec_options(role: RaidRole, emoji: Mapping[str, discord.Emoji]) -> list[discord.SelectOption]:

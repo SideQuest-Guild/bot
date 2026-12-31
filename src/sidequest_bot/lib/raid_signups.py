@@ -107,8 +107,12 @@ def _role_counts(signup: RaidSignupPost) -> str | None:
 def _description(signup: RaidSignupPost) -> str:
     coming = sum(1 for person in signup.people if person.status in (RaidAnswer.GOING, RaidAnswer.LATE))
     loot = "MS > OS" if signup.loot == "msos" else "Soft reserve"
+    leaders = discord.utils.escape_markdown(signup.leader_name)
+    if signup.assistants:
+        helpers = ", ".join(truncate(each.name, NAME_LIMIT) for each in signup.assistants)
+        leaders += f" with {discord.utils.escape_markdown(helpers)}"
     facts = [
-        f"🚩 {discord.utils.escape_markdown(signup.leader_name)}",
+        f"🚩 {leaders}",
         f"👥 **{coming}**/{signup.size}",
         f"🎲 {loot}",
     ]

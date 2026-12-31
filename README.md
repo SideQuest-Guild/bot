@@ -220,7 +220,8 @@ does two things, and nothing else on this page:
   gives it to someone waiting with the same role, or else to whoever has waited longest, and pings them. People who
   pressed **Bench** themselves stay there. A signup can also limit its tanks, healers and DPS; a full role has its own
   wait. The gear button lets the leader and anyone with Manage Server move people between roles and the bench, close
-  signups, ping everyone who's coming, or cancel the raid. A signup can link a soft reserve sheet or say MS > OS, and the website
+  signups, ping everyone who's coming, or cancel the raid. Leaders can pick up to 10 assistants, who get the same menu
+  without changing or cancelling the raid. A signup can link a soft reserve sheet or say MS > OS, and the website
   shows who's coming.
 - **Reminders and repeats.** A signup can ping everyone who's coming from 15 minutes to a day before the start. It can
   repeat every week or every 2 weeks: the next signup goes up when the raid ends, with a new soft reserve sheet if it

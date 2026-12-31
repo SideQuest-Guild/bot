@@ -14,13 +14,20 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from sidequest_bot.api_client import APIUnavailableError
 from sidequest_bot.lib.raid_signups import EMBED_LIMIT, FIELD_LIMIT, signup_embed
-from sidequest_bot.plugins.raid_signups import RaidSignupsCog, SignupButton, SpecSelect, signup_view
+from sidequest_bot.plugins.raid_signups import (
+    AssistantSelect,
+    RaidSignupsCog,
+    SignupButton,
+    SpecSelect,
+    signup_view,
+)
 from sidequest_common.models import Member, RaidSignup
 from sidequest_common.schemas import (
     ROLE_SPECS,
     DiscordServerReport,
     RaidAnswer,
     RaidRole,
+    RaidSignupAssistantView,
     RaidSignupPerson,
     RaidSignupPing,
     RaidSignupPost,
@@ -333,6 +340,41 @@ async def test_the_leader_moves_people_from_discord(cog: RaidSignupsCog, server:
     assert await move(2, "Healer") == "**Raider 503**: Healer."
 
 
+async def test_the_leader_picks_assistants_who_get_their_own_menu(
+    cog: RaidSignupsCog, server: MagicMock, signup_id: UUID
+) -> None:
+    await _post(cog)
+    [message] = server.get_channel(CHANNEL).messages
+
+    async def pick(*people: SimpleNamespace) -> tuple[AssistantSelect, str]:
+        _, tools = _reply(await _press(cog, signup_id, "menu", LEADER))
+        asked = _click(cog, LEADER)
+        await _button(tools, "Assistants").callback(asked)
+        [select] = _reply(asked)[1]
+        select._values = list(people)
+        saved = _click(cog, LEADER)
+        await select.callback(saved)
+        await _settle(cog)
+        return select, _reply(saved)[0]
+
+    helper = SimpleNamespace(id=RAIDER, display_name="Pure*Slav", bot=False)
+    robot = SimpleNamespace(id=1, display_name="Beep", bot=True)
+    assert (await pick(helper, robot))[1] == "Assistants: **Pure\\*Slav**."
+    assert "🚩 Legs with Pure\\*Slav" in message.embeds[0].description
+
+    text, tools = _reply(await _press(cog, signup_id, "menu", RAIDER))
+    assert "assistant tools" in text
+    labels = [item.label for item in tools]
+    assert labels == ["Web view", "Move people", "Close signups", "Ping everyone coming", "Take me off"]
+    closed = _click(cog, RAIDER)
+    await _button(tools, "Close signups").callback(closed)
+    assert _reply(closed)[0] == "Signups are closed."
+
+    select, said = await pick()
+    assert [value.id for value in select.default_values] == [RAIDER], "who helps now is already picked"
+    assert said == "This raid has no assistants now."
+
+
 async def test_the_biggest_signup_fits_the_leaders_menus(cog: RaidSignupsCog, signup_id: UUID) -> None:
     cog.bot.api = SimpleNamespace(get_signup=AsyncMock(return_value=_big_raid(100)))
     asked = _click(cog, LEADER)
@@ -443,6 +485,7 @@ def _big_raid(people: int) -> RaidSignupPost:
         max_dps=28,
         pull_reviews=False,
         leader_name="Legs",
+        assistants=[RaidSignupAssistantView(id=uuid4(), name="W" * 32, person_id=None) for _ in range(10)],
         closed=False,
         cancelled=False,
         message_url=None,

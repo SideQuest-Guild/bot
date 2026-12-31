@@ -51,6 +51,7 @@ from sidequest_common.schemas import (
     RaidAnswer,
     RaidRole,
     RaidSignupAnswer,
+    RaidSignupAssistants,
     RaidSignupMove,
     RaidSignupPosted,
     RaidSignupUpdate,
@@ -71,6 +72,7 @@ PULL_POLL_SECONDS = 20
 MENTIONS_PER_MESSAGE = 60
 """Discord takes 2000 characters, and a mention can be 23."""
 OPTIONS_PER_MENU = 25
+MAX_ASSISTANTS = 10
 PING_COOLDOWN_SECONDS = 300
 EMOJI_CHECK_HOURS = 6
 MAX_CHANNELS = 500
@@ -162,6 +164,23 @@ class PersonSelect(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction[Any]) -> None:
         """Go on with the person they picked."""
         await self.picked(interaction, UUID(self.values[0]))
+
+
+class AssistantSelect(discord.ui.UserSelect):
+    """Asks the leader who helps them, with the current assistants already picked. ``chosen`` gets the click."""
+
+    def __init__(self, assistant_ids: list[str], chosen: Any) -> None:
+        super().__init__(
+            placeholder="Nobody",
+            min_values=0,
+            max_values=MAX_ASSISTANTS,
+            default_values=[discord.SelectDefaultValue.from_user(discord.Object(int(each))) for each in assistant_ids],
+        )
+        self.chosen = chosen
+
+    async def callback(self, interaction: discord.Interaction[Any]) -> None:
+        """Save who they picked. A bot can't help."""
+        await self.chosen(interaction, [user for user in self.values if not user.bot])
 
 
 class ActionButton(discord.ui.Button):
@@ -437,7 +456,7 @@ class RaidSignupsCog(commands.Cog):
     # --- The leader's menu -----------------------------------------------------------------------------------
 
     async def _open_menu(self, interaction: discord.Interaction[Any], signup_id: UUID) -> None:
-        """Leader tools for the leader and server managers; for anyone else, a way off the list."""
+        """Leader tools for the leader and server managers, some of them for assistants, and a way off for the rest."""
         await interaction.response.defer()
         try:
             signup = await self.bot.api.get_signup(self.guild_id, signup_id)
@@ -449,7 +468,9 @@ class RaidSignupsCog(commands.Cog):
             await self._leave(click, signup_id)
 
         view = link_button("Web view", signup.url)
-        if str(interaction.user.id) != signup.leader_id and not interaction.permissions.manage_guild:
+        user_id = str(interaction.user.id)
+        leads = user_id == signup.leader_id or interaction.permissions.manage_guild
+        if not leads and user_id not in signup.assistant_ids:
             await _tell(interaction, f"**{signup.title}**", _private_view(ActionButton("Take me off", leave), view))
             return
 
@@ -461,33 +482,75 @@ class RaidSignupsCog(commands.Cog):
             await self._ping(click, signup_id)
 
         async def cancel(click: discord.Interaction[Any]) -> None:
-            async def really(second: discord.Interaction[Any]) -> None:
-                await self._change(second, signup_id, RaidSignupUpdate(cancelled=True), "The raid is cancelled.")
-
-            async def really_all(second: discord.Interaction[Any]) -> None:
-                stop = RaidSignupUpdate(cancelled=True, repeat_days=0)
-                await self._change(second, signup_id, stop, "The raid is cancelled, and it no longer repeats.")
-
-            if signup.repeat_days:
-                sure = _private_view(
-                    ActionButton("Cancel just this one", really, discord.ButtonStyle.danger),
-                    ActionButton("Cancel and stop repeating", really_all, discord.ButtonStyle.danger),
-                )
-            else:
-                sure = _private_view(ActionButton("Cancel the raid", really, discord.ButtonStyle.danger))
-            await click.response.send_message("Cancel this raid? It can't be undone.", view=sure, ephemeral=True)
+            await self._ask_cancel(click, signup)
 
         async def move(click: discord.Interaction[Any]) -> None:
             await self._ask_who(click, signup_id)
 
-        tools = _private_view(
-            link_button("Edit on the site", signup.url),
+        async def assistants(click: discord.Interaction[Any]) -> None:
+            await self._ask_assistants(click, signup_id)
+
+        shared = [
             ActionButton("Move people", move),
             ActionButton("Reopen signups" if signup.closed else "Close signups", toggle),
             ActionButton("Ping everyone coming", ping),
+        ]
+        if not leads:
+            tools = _private_view(view, *shared, ActionButton("Take me off", leave))
+            await _tell(interaction, f"**{signup.title}**: assistant tools", tools)
+            return
+        tools = _private_view(
+            link_button("Edit on the site", signup.url),
+            *shared,
+            ActionButton("Assistants", assistants),
             ActionButton("Cancel the raid", cancel, discord.ButtonStyle.danger),
         )
         await _tell(interaction, f"**{signup.title}**: leader tools", tools)
+
+    async def _ask_cancel(self, interaction: discord.Interaction[Any], signup: RaidSignupPost) -> None:
+        """Make sure, and for a repeating raid ask about the ones after it."""
+
+        async def really(second: discord.Interaction[Any]) -> None:
+            await self._change(second, signup.id, RaidSignupUpdate(cancelled=True), "The raid is cancelled.")
+
+        async def really_all(second: discord.Interaction[Any]) -> None:
+            stop = RaidSignupUpdate(cancelled=True, repeat_days=0)
+            await self._change(second, signup.id, stop, "The raid is cancelled, and it no longer repeats.")
+
+        if signup.repeat_days:
+            sure = _private_view(
+                ActionButton("Cancel just this one", really, discord.ButtonStyle.danger),
+                ActionButton("Cancel and stop repeating", really_all, discord.ButtonStyle.danger),
+            )
+        else:
+            sure = _private_view(ActionButton("Cancel the raid", really, discord.ButtonStyle.danger))
+        await interaction.response.send_message("Cancel this raid? It can't be undone.", view=sure, ephemeral=True)
+
+    async def _ask_assistants(self, interaction: discord.Interaction[Any], signup_id: UUID) -> None:
+        """Let the leader pick who helps run the raid. Anyone in the server will do, signed up or not."""
+        await interaction.response.defer()
+        try:
+            signup = await self.bot.api.get_signup(self.guild_id, signup_id)
+        except APIError as error:
+            await _tell(interaction, error.detail)
+            return
+
+        async def chosen(click: discord.Interaction[Any], people: list[discord.Member | discord.User]) -> None:
+            await click.response.defer()
+            helpers = [DiscordNamed(id=str(each.id), name=each.display_name) for each in people]
+            try:
+                saved = await self.bot.api.set_signup_assistants_as(
+                    self.guild_id, signup_id, click.user.id, RaidSignupAssistants(people=helpers)
+                )
+            except APIError as error:
+                await _tell(click, error.detail)
+                return
+            self.show(saved)
+            names = ", ".join(discord.utils.escape_markdown(each.name) for each in saved.assistants)
+            await _tell(click, f"Assistants: **{names}**." if names else "This raid has no assistants now.")
+
+        text = "Who helps you run this raid? They can move people, close signups and ping everyone."
+        await _tell(interaction, text, _private_view(AssistantSelect(signup.assistant_ids, chosen)))
 
     async def _ask_who(self, interaction: discord.Interaction[Any], signup_id: UUID) -> None:
         """Let the leader pick someone, then a role or the bench for them."""

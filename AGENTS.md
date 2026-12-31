@@ -46,6 +46,8 @@ settings change on the website side can break this repo without warning.
   doesn't have yet as "try again later", never as fatal.
 
 ## Rules that bite
+- Strangers' servers have this bot too. `bot.guilds`, gateway events and commands cover only SideQuest's server; a
+  feature for every server needs `bot.all_guilds` or `extras=ANY_SERVER`, and that server's admins must allow it.
 - Catch `APIError`, never `ValidationError` (`api_client._parse` wraps bad responses).
 - Slash command names are at most 32 characters and descriptions 1 to 100. A bad one crash-loops the prod bot;
   `test_app_command_limits.py` checks it.

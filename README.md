@@ -209,6 +209,22 @@ lives there.
   in the pull channel. **Open review** takes you straight to the replay. The same post updates with deaths,
   damage taken, duration and, when available, a takeaway and a short checklist for the next pull.
 
+## In other servers
+
+Anyone can add the bot to their server from [sidequest-guild.com/servers](https://sidequest-guild.com/servers/). There it
+does two things, and nothing else on this page:
+
+- **Raid signups.** `/signup` opens a form on the website with the server and channel filled in. The bot posts the raid
+  with a button for each role (it asks your class and spec once per role), then **Bench**, **Late**, **Tentative** and
+  **Absence**. Once every seat is taken, newcomers go on the bench. The gear button lets the leader and anyone with
+  Manage Server close signups, ping everyone who's coming, or cancel the raid. A signup can link a soft reserve sheet or
+  say MS > OS, and the website shows who's coming.
+- **Pull reviews,** for every raid signed up there, only the raids whose leader asks for them, or none.
+
+People with Manage Server choose who may post signups, where they go, and which raids get pull reviews, on that same page.
+The invite asks only to see channels, post messages and links, and use the bot's icons. SideQuest's own server can use
+signups too.
+
 ## Commands for officers
 
 Discord hides each command from anyone without the permission listed. Server admins can change who sees what under

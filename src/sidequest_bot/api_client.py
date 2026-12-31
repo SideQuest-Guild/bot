@@ -103,6 +103,15 @@ from sidequest_common.schemas import (
     XPGrantResult,
 )
 from sidequest_common.schemas.pulls import PullAnalysis
+from sidequest_common.schemas.raid_signups import (
+    DiscordServerReport,
+    DiscordServerSettings,
+    RaidSignupAnswer,
+    RaidSignupAnswered,
+    RaidSignupPost,
+    RaidSignupPosted,
+    RaidSignupUpdate,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -390,6 +399,20 @@ class PullChannelConfig(BaseModel):
 
 
 _PENDING_PULLS = TypeAdapter(list[PendingPull])
+
+
+class SignupPull(BaseModel):
+    """A finished pull review to post in the server a raid signup is in."""
+
+    signup_id: UUID
+    server_id: str
+    channel_id: str
+    pull: PendingPull
+    review: PullReview | None = None
+
+
+_SIGNUP_PULLS = TypeAdapter(list[SignupPull])
+_SIGNUP_POSTS = TypeAdapter(list[RaidSignupPost])
 
 WeeklyCategory = Literal["Professions", "Classes", "Raids", "Dungeons", "Blue posts"]
 
@@ -1679,6 +1702,56 @@ class SideQuestAPI:
         """
         data = await self._request("POST", f"{self._guild(guild_id)}/softres/sheets", body=sheet)
         return _parse(SoftresDiscordSheetCreated.model_validate, data)
+
+    # --- Raid signups, in any server. Every route but ``report_server`` sits under the site's own guild.
+
+    async def report_server(self, guild_id: int, report: DiscordServerReport) -> DiscordServerSettings:
+        """Tell the site what ``guild_id`` looks like; returns what its admins allow."""
+        data = await self._request("PUT", f"{self._guild(guild_id)}/server", body=report)
+        return _parse(DiscordServerSettings.model_validate, data)
+
+    async def list_pending_signups(self, site_guild_id: int) -> list[RaidSignupPost]:
+        """Signups, in any server, whose post is missing or out of date."""
+        data = await self._request("GET", f"{self._guild(site_guild_id)}/raid-signups/pending")
+        return _parse(_SIGNUP_POSTS.validate_python, data)
+
+    async def get_signup(self, site_guild_id: int, signup_id: UUID) -> RaidSignupPost:
+        """One signup."""
+        data = await self._request("GET", f"{self._guild(site_guild_id)}/raid-signups/{signup_id}")
+        return _parse(RaidSignupPost.model_validate, data)
+
+    async def set_signup_posted(self, site_guild_id: int, signup_id: UUID, posted: RaidSignupPosted) -> None:
+        """Record which version the Discord message shows, or why there's none."""
+        await self._request("POST", f"{self._guild(site_guild_id)}/raid-signups/{signup_id}/posted", body=posted)
+
+    async def put_signup_answer(
+        self, site_guild_id: int, signup_id: UUID, discord_id: int, answer: RaidSignupAnswer
+    ) -> RaidSignupAnswered:
+        """Record someone's answer. ``APIError`` 409 says why they can't sign up."""
+        path = f"{self._guild(site_guild_id)}/raid-signups/{signup_id}/answers/{discord_id}"
+        return _parse(RaidSignupAnswered.model_validate, await self._request("PUT", path, body=answer))
+
+    async def delete_signup_answer(self, site_guild_id: int, signup_id: UUID, discord_id: int) -> RaidSignupPost:
+        """Take someone off a signup."""
+        path = f"{self._guild(site_guild_id)}/raid-signups/{signup_id}/answers/{discord_id}"
+        return _parse(RaidSignupPost.model_validate, await self._request("DELETE", path))
+
+    async def update_signup_as(
+        self, site_guild_id: int, signup_id: UUID, discord_id: int, changes: RaidSignupUpdate
+    ) -> RaidSignupPost:
+        """Change a signup for whoever pressed the button. ``APIError`` 403 unless they run it."""
+        path = f"{self._guild(site_guild_id)}/raid-signups/{signup_id}/as/{discord_id}"
+        data = await self._request("PATCH", path, body=changes, exclude_unset=True)
+        return _parse(RaidSignupPost.model_validate, data)
+
+    async def list_signup_pulls(self, site_guild_id: int) -> list[SignupPull]:
+        """Finished pull reviews to post in signups' servers."""
+        data = await self._request("GET", f"{self._guild(site_guild_id)}/raid-signups/pulls")
+        return _parse(_SIGNUP_PULLS.validate_python, data)
+
+    async def set_signup_pull_posted(self, site_guild_id: int, signup_id: UUID, pull_id: str) -> None:
+        """Never offer this pull for this signup again."""
+        await self._request("POST", f"{self._guild(site_guild_id)}/raid-signups/{signup_id}/pulls/{pull_id}")
 
     # --- Items
 

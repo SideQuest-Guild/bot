@@ -90,6 +90,7 @@ def _craft_pick(**overrides: object) -> MarketCraftPick:
 def _report(**overrides: object) -> MarketReport:
     base: dict[str, object] = {
         "kind": "daily",
+        "house_id": 111,
         "house_name": "Stormwind",
         "data_at": datetime(2026, 11, 20, 14, 0, tzinfo=UTC),
         "stale": False,
